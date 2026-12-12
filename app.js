@@ -1,0 +1,535 @@
+"use strict";
+
+// ---------- Съхранение ----------
+const KEY = "slimplan.v1";
+let state = load();
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && Array.isArray(s.profiles)) return s;
+  } catch (e) { /* повреден запис: започваме отначало */ }
+  return { profiles: [], activeId: null, data: {} };
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+
+const profile = () => state.profiles.find(p => p.id === state.activeId) || null;
+function pdata() {
+  const id = state.activeId;
+  if (!state.data[id]) state.data[id] = { diary: {}, weights: [], plans: {} };
+  return state.data[id];
+}
+
+// ---------- Помощни ----------
+const $ = sel => document.querySelector(sel);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const round = n => Math.round(n);
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function dateKey(d = new Date()) {
+  const z = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+function addDays(key, n) {
+  const [y, m, d] = key.split("-").map(Number);
+  return dateKey(new Date(y, m - 1, d + n));
+}
+function prettyDate(key) {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("bg-BG", { weekday: "short", day: "numeric", month: "short" });
+}
+
+const SLOTS = [
+  { key: "breakfast", name: "Закуска", share: 0.25 },
+  { key: "lunch", name: "Обяд", share: 0.35 },
+  { key: "snack", name: "Междинно", share: 0.10 },
+  { key: "dinner", name: "Вечеря", share: 0.30 },
+];
+const slotName = k => (SLOTS.find(s => s.key === k) || { name: "Друго" }).name;
+
+const ACTIVITY = [
+  { v: 1.2, name: "Почти без движение (офис)" },
+  { v: 1.375, name: "Леко (разходки, 1–3 тренировки седмично)" },
+  { v: 1.55, name: "Умерено (3–5 тренировки седмично)" },
+  { v: 1.725, name: "Много (тежък физически труд / спорт всеки ден)" },
+];
+
+// ---------- Калории ----------
+function currentWeight(p) {
+  const w = state.data[p.id]?.weights || [];
+  return w.length ? w[w.length - 1].kg : p.weight;
+}
+function bmi(kg, cm) { return kg / ((cm / 100) ** 2); }
+
+function calcTarget(p) {
+  const kg = currentWeight(p);
+  const bmr = 10 * kg + 6.25 * p.height - 5 * p.age + (p.sex === "m" ? 5 : -161);
+  const tdee = bmr * p.activity;
+  const floor = p.sex === "m" ? 1500 : 1200;
+  const notes = [];
+  let target = tdee;
+  if (bmi(kg, p.height) < 18.5) {
+    notes.push("Теглото ти е под нормалното. Приложението няма да предлага калориен дефицит. Посъветвай се с лекар.");
+  } else if (kg > p.goal) {
+    target = Math.max(tdee - 500, floor);
+    if (target === floor && tdee - 500 < floor) notes.push(`Дневната цел е вдигната до безопасния минимум от ${floor} kcal.`);
+  } else {
+    notes.push("Достигнал си целта. Сега лимитът е за поддържане на теглото. 🎉");
+  }
+  if (p.age < 18) notes.push("Под 18 години отслабването трябва да става само след консултация с лекар.");
+  return { bmr: round(bmr), tdee: round(tdee), target: round(target / 10) * 10, notes };
+}
+
+function dayEntries(key) { return pdata().diary[key] || []; }
+function sum(entries) {
+  return entries.reduce((a, e) => ({ kcal: a.kcal + e.kcal, p: a.p + e.p, c: a.c + e.c, f: a.f + e.f }), { kcal: 0, p: 0, c: 0, f: 0 });
+}
+function addEntry(key, entry) {
+  const d = pdata().diary;
+  (d[key] = d[key] || []).push({ id: uid(), ...entry });
+  save();
+}
+
+// ---------- Меню ----------
+function allowedMeals(slot, p) {
+  const list = MEALS[slot].filter(m =>
+    !(p.diet.veg && !m.tags.includes("veg")) &&
+    !(p.diet.noFish && m.tags.includes("fish")) &&
+    !(p.diet.glutenFree && m.tags.includes("gluten")) &&
+    !(p.disliked || []).includes(m.id));
+  return list.length ? list : MEALS[slot];
+}
+function pick(list, exclude = []) {
+  const pool = list.filter(m => !exclude.includes(m.id));
+  const from = pool.length ? pool : list;
+  return from[Math.floor(Math.random() * from.length)];
+}
+function getPlan(key) {
+  const p = profile(), d = pdata();
+  if (!d.plans[key]) {
+    // Избягваме ястията от последните 3 дни, за да има разнообразие.
+    const recent = [1, 2, 3].map(n => d.plans[addDays(key, -n)] || {});
+    d.plans[key] = {};
+    for (const s of SLOTS) {
+      const used = recent.map(r => r[s.key]?.id).filter(Boolean);
+      d.plans[key][s.key] = { id: pick(allowedMeals(s.key, p), used).id, eaten: false };
+    }
+    save();
+  }
+  return d.plans[key];
+}
+const mealById = id => Object.values(MEALS).flat().find(m => m.id === id);
+
+// Порциите на неизядените ястия се нагласят според оставащите калории за деня.
+function planPortions(key) {
+  const plan = getPlan(key);
+  const target = calcTarget(profile()).target;
+  const eaten = sum(dayEntries(key)).kcal;
+  const open = SLOTS.filter(s => !plan[s.key].eaten);
+  const shares = open.reduce((a, s) => a + s.share, 0);
+  const remaining = target - eaten;
+  const out = {};
+  for (const s of SLOTS) {
+    const meal = mealById(plan[s.key].id);
+    let factor = plan[s.key].factor || 1;
+    if (!plan[s.key].eaten && shares > 0) {
+      const budget = Math.max(remaining, 0) * s.share / shares;
+      factor = Math.min(1.5, Math.max(0.5, budget / meal.kcal));
+      factor = Math.round(factor * 10) / 10;
+    }
+    out[s.key] = { meal, factor, eaten: plan[s.key].eaten, tight: !plan[s.key].eaten && factor <= 0.5 };
+  }
+  return out;
+}
+
+// ---------- Изгледи ----------
+let tab = "today";
+
+function render() {
+  const p = profile();
+  $("#tabs").hidden = !p;
+  $("#profileBtn").hidden = !p;
+  if (!p) return renderProfileForm(null);
+  $("#profileBtn").textContent = "👤 " + p.name;
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  ({ today: renderToday, menu: renderMenu, weight: renderWeight, profile: renderProfile })[tab]();
+  window.scrollTo(0, 0);
+}
+
+const DISCLAIMER = `<p class="disclaimer">Приложението дава общи насоки и не замества съвет от лекар или диетолог. При здравословни проблеми, бременност или кърмене се консултирай със специалист.</p>`;
+
+function renderToday() {
+  const p = profile(), key = dateKey();
+  const t = calcTarget(p);
+  const entries = dayEntries(key);
+  const tot = sum(entries);
+  const left = t.target - tot.kcal;
+  const pct = Math.min(100, tot.kcal / t.target * 100);
+  const proteinGoal = round(Math.min(currentWeight(p), p.goal) * 1.6);
+
+  const bySlot = [...SLOTS, { key: "other" }].map(s => {
+    const list = entries.filter(e => (e.slot || "other") === s.key);
+    if (!list.length) return "";
+    return `<h3 style="margin-top:10px">${slotName(s.key)} <span class="muted small">${round(sum(list).kcal)} kcal</span></h3>` +
+      list.map(e => `<div class="item"><div class="grow">${esc(e.name)}${e.grams ? ` <span class="muted small">${e.grams} г</span>` : ""}</div>
+        <span class="kcal">${round(e.kcal)}</span><button class="ghost" data-del="${e.id}" aria-label="Изтрий">✕</button></div>`).join("");
+  }).join("");
+
+  $("#view").innerHTML = `
+    ${t.notes.map(n => `<div class="notice">${esc(n)}</div>`).join("")}
+    <div class="card">
+      <div class="row between">
+        <div><div class="muted">${left >= 0 ? "Остават" : "Над лимита с"}</div><div class="big">${Math.abs(round(left))} <span class="muted" style="font-size:16px">kcal</span></div></div>
+        <div style="text-align:right"><div class="muted">Изядени</div><b>${round(tot.kcal)}</b> / ${t.target}</div>
+      </div>
+      <div class="bar ${left < 0 ? "over" : ""}"><div style="width:${pct}%"></div></div>
+      <div class="macros">
+        <div><b>${round(tot.p)} г</b><span class="muted small">Протеин<br>цел ~${proteinGoal} г</span></div>
+        <div><b>${round(tot.c)} г</b><span class="muted small">Въглехидрати</span></div>
+        <div><b>${round(tot.f)} г</b><span class="muted small">Мазнини</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row between"><h2>Дневник</h2><button id="addFood">+ Добави храна</button></div>
+      ${bySlot || `<p class="muted">Още нищо не е записано днес. Добави храна или отметни ястие от „Меню“.</p>`}
+    </div>
+    <div class="card"><h2>Последните 7 дни</h2>${weekChart(t.target)}</div>
+    ${DISCLAIMER}`;
+
+  $("#addFood").onclick = () => openAddFood(key);
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
+    const d = pdata().diary;
+    const removed = d[key].find(e => e.id === b.dataset.del);
+    d[key] = d[key].filter(e => e.id !== b.dataset.del);
+    // Ако изтрием ястие от менюто, то отново става „неизядено“.
+    if (removed?.planSlot && pdata().plans[key]) Object.assign(pdata().plans[key][removed.planSlot], { eaten: false, factor: 1 });
+    save(); render();
+  });
+}
+
+function weekChart(target) {
+  const today = dateKey();
+  const days = [...Array(7)].map((_, i) => addDays(today, i - 6));
+  const vals = days.map(d => sum(dayEntries(d)).kcal);
+  const max = Math.max(target * 1.3, ...vals);
+  const W = 320, H = 150, bw = 30, gap = (W - 7 * bw) / 8, base = H - 22;
+  const y = v => base - v / max * (base - 10);
+  const logged = vals.filter(v => v > 0);
+  const avg = logged.length ? round(logged.reduce((a, b) => a + b, 0) / logged.length) : 0;
+  const bars = days.map((d, i) => {
+    const x = gap + i * (bw + gap), v = vals[i];
+    const color = v > target ? "var(--danger)" : "var(--accent)";
+    const [, , dd] = d.split("-");
+    return `<rect x="${x}" y="${y(v)}" width="${bw}" height="${base - y(v)}" rx="5" fill="${color}" opacity="${d === today ? 1 : .75}"/>
+      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${+dd}</text>`;
+  }).join("");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Калории за последните 7 дни">
+      <line x1="0" x2="${W}" y1="${y(target)}" y2="${y(target)}" stroke="var(--muted)" stroke-dasharray="4 4"/>
+      <text x="${W - 2}" y="${y(target) - 4}" text-anchor="end">лимит ${target}</text>${bars}</svg>
+    <p class="muted small">Средно ${avg} kcal на ден (за дните със записи).</p>`;
+}
+
+function renderMenu() {
+  const key = dateKey();
+  const portions = planPortions(key);
+  $("#view").innerHTML = `
+    <div class="card">
+      <h2>Предложение за днес</h2>
+      <p class="muted small">Порциите се нагласят спрямо това, което вече си изял днес.</p>
+      ${SLOTS.map(s => {
+        const x = portions[s.key], m = x.meal, k = round(m.kcal * x.factor);
+        return `<div class="meal ${x.eaten ? "done" : ""}">
+          <div class="slot">${s.name}${x.eaten ? " ✓" : ""}</div>
+          <div class="name">${esc(m.name)}${x.factor !== 1 ? `<span class="badge">порция ×${x.factor}</span>` : ""}</div>
+          <div class="muted small">${k} kcal · П ${round(m.p * x.factor)} г · В ${round(m.c * x.factor)} г · М ${round(m.f * x.factor)} г</div>
+          ${x.tight ? `<div class="muted small">⚠️ Днешният лимит почти е изчерпан. Избери нещо леко.</div>` : ""}
+          ${x.eaten ? "" : `<div class="actions">
+            <button data-eat="${s.key}">Изядох го</button>
+            <button class="secondary" data-swap="${s.key}">Друго</button>
+            <button class="ghost" data-never="${s.key}" title="Не ми харесва">🚫</button></div>`}
+        </div>`;
+      }).join("")}
+    </div>
+    <p class="muted small" style="text-align:center">🚫 = „не ми харесва“: ястието няма да се предлага повече.</p>
+    ${DISCLAIMER}`;
+
+  const plan = getPlan(key);
+  document.querySelectorAll("[data-swap]").forEach(b => b.onclick = () => {
+    const s = b.dataset.swap;
+    plan[s].id = pick(allowedMeals(s, profile()), [plan[s].id]).id;
+    save(); render();
+  });
+  document.querySelectorAll("[data-never]").forEach(b => b.onclick = () => {
+    const s = b.dataset.never, p = profile();
+    p.disliked = [...(p.disliked || []), plan[s].id];
+    plan[s].id = pick(allowedMeals(s, p), [plan[s].id]).id;
+    save(); render();
+  });
+  document.querySelectorAll("[data-eat]").forEach(b => b.onclick = () => {
+    const s = b.dataset.eat, x = portions[s], m = x.meal;
+    addEntry(key, { name: m.name + (x.factor !== 1 ? ` (×${x.factor})` : ""), slot: s, planSlot: s,
+      kcal: m.kcal * x.factor, p: m.p * x.factor, c: m.c * x.factor, f: m.f * x.factor });
+    plan[s].eaten = true;
+    plan[s].factor = x.factor;
+    save(); render();
+  });
+}
+
+function renderWeight() {
+  const p = profile(), w = pdata().weights;
+  const cur = currentWeight(p);
+  const start = w.length ? w[0].kg : p.weight;
+  const lost = Math.round((start - cur) * 10) / 10;
+  const toGo = Math.round((cur - p.goal) * 10) / 10;
+  $("#view").innerHTML = `
+    <div class="card">
+      <div class="row between">
+        <div><div class="muted">Сега</div><div class="big">${cur} <span class="muted" style="font-size:16px">кг</span></div></div>
+        <div style="text-align:right" class="small">
+          <div>Цел: <b>${p.goal} кг</b></div>
+          <div>${lost > 0 ? `Свалени: <b>${lost} кг</b>` : lost < 0 ? `Качени: <b>${-lost} кг</b>` : "&nbsp;"}</div>
+          <div>${toGo > 0 ? `Остават: <b>${toGo} кг</b>` : "Целта е достигната 🎉"}</div>
+        </div>
+      </div>
+      <div class="muted small">ИТМ: ${bmi(cur, p.height).toFixed(1)}</div>
+    </div>
+    <div class="card">
+      <h2>Запиши тегло</h2>
+      <div class="row"><input id="kg" type="number" inputmode="decimal" step="0.1" min="30" max="300" placeholder="кг" value="${cur}">
+      <button id="saveKg">Запиши</button></div>
+      <p class="muted small">Най-точно е сутрин, на гладно, веднъж седмично или всеки ден по едно и също време.</p>
+    </div>
+    <div class="card"><h2>Напредък</h2>${weightChart(w, p.goal)}</div>
+    ${w.length ? `<div class="card"><h2>История</h2>${[...w].reverse().map(e =>
+      `<div class="item"><div class="grow">${prettyDate(e.date)}</div><span class="kcal">${e.kg} кг</span>
+       <button class="ghost" data-wdel="${e.date}" aria-label="Изтрий">✕</button></div>`).join("")}</div>` : ""}
+    ${DISCLAIMER}`;
+
+  $("#saveKg").onclick = () => {
+    const kg = parseFloat($("#kg").value.replace(",", "."));
+    if (!(kg >= 30 && kg <= 300)) return alert("Въведи тегло между 30 и 300 кг.");
+    const key = dateKey();
+    const list = pdata().weights.filter(e => e.date !== key);
+    list.push({ date: key, kg: Math.round(kg * 10) / 10 });
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    pdata().weights = list;
+    save(); render();
+  };
+  document.querySelectorAll("[data-wdel]").forEach(b => b.onclick = () => {
+    pdata().weights = pdata().weights.filter(e => e.date !== b.dataset.wdel);
+    save(); render();
+  });
+}
+
+function weightChart(w, goal) {
+  if (w.length < 2) return `<p class="muted">Запиши теглото си поне два пъти, за да видиш графика.</p>`;
+  const W = 320, H = 170, padL = 34, padB = 22, padT = 10;
+  const kgs = w.map(e => e.kg).concat(goal);
+  const min = Math.floor(Math.min(...kgs) - 1), max = Math.ceil(Math.max(...kgs) + 1);
+  const t0 = new Date(w[0].date).getTime(), t1 = new Date(w[w.length - 1].date).getTime();
+  const x = d => padL + (t1 === t0 ? 0.5 : (new Date(d).getTime() - t0) / (t1 - t0)) * (W - padL - 8);
+  const y = kg => padT + (max - kg) / (max - min) * (H - padT - padB);
+  const pts = w.map(e => `${x(e.date).toFixed(1)},${y(e.kg).toFixed(1)}`).join(" ");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Графика на теглото">
+    <line x1="${padL}" x2="${W}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--accent)" stroke-dasharray="4 4"/>
+    <text x="${W - 2}" y="${y(goal) - 4}" text-anchor="end">цел ${goal}</text>
+    <text x="2" y="${y(max) + 10}">${max}</text><text x="2" y="${y(min)}">${min}</text>
+    <polyline points="${pts}" fill="none" stroke="var(--text)" stroke-width="2" stroke-linejoin="round"/>
+    ${w.map(e => `<circle cx="${x(e.date)}" cy="${y(e.kg)}" r="3.5" fill="var(--text)"/>`).join("")}
+    <text x="${padL}" y="${H - 4}">${prettyDate(w[0].date)}</text>
+    <text x="${W - 2}" y="${H - 4}" text-anchor="end">${prettyDate(w[w.length - 1].date)}</text>
+  </svg>`;
+}
+
+function renderProfile() {
+  const p = profile(), t = calcTarget(p);
+  $("#view").innerHTML = `
+    <div class="card">
+      <h2>${esc(p.name)}</h2>
+      <div class="small">
+        <div>Базов метаболизъм: <b>${t.bmr} kcal</b></div>
+        <div>Изразходваш на ден (приблизително): <b>${t.tdee} kcal</b></div>
+        <div>Дневна цел: <b>${t.target} kcal</b></div>
+      </div>
+      <p class="muted small">При дефицит от около 500 kcal на ден се свалят средно около 0,5 кг седмично. Това е безопасно темпо.</p>
+      <button class="secondary full" id="edit">Редактирай профила</button>
+    </div>
+    <div class="card">
+      <h2>Профили на това устройство</h2>
+      ${state.profiles.map(x => `<div class="item"><div class="grow">${esc(x.name)}${x.id === p.id ? ' <span class="badge">активен</span>' : ""}</div>
+        ${x.id === p.id ? "" : `<button class="secondary" data-switch="${x.id}">Избери</button>`}</div>`).join("")}
+      <button class="full" id="newProfile" style="margin-top:10px">+ Нов профил</button>
+    </div>
+    <div class="card">
+      <h2>Резервно копие</h2>
+      <p class="muted small">Данните се пазят само на този телефон. Свали копие от време на време, за да не ги загубиш при смяна на телефона.</p>
+      <div class="row"><button class="secondary grow" id="export">Свали копие</button>
+      <label class="btn secondary grow" style="margin:0;text-align:center;color:var(--accent);background:var(--accent-soft)">Възстанови<input type="file" id="import" accept="application/json" hidden></label></div>
+    </div>
+    <div class="card">
+      <button class="danger full" id="delete">Изтрий профила „${esc(p.name)}“</button>
+    </div>
+    ${DISCLAIMER}`;
+
+  $("#edit").onclick = () => renderProfileForm(p);
+  $("#newProfile").onclick = () => renderProfileForm(null);
+  document.querySelectorAll("[data-switch]").forEach(b => b.onclick = () => { state.activeId = b.dataset.switch; save(); tab = "today"; render(); });
+  $("#export").onclick = () => {
+    const blob = new Blob([JSON.stringify(state, null, 1)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `slim-plan-${dateKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  $("#import").onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const s = JSON.parse(await file.text());
+      if (!Array.isArray(s.profiles)) throw new Error();
+      if (!confirm("Това ще замени всички данни на това устройство с данните от копието. Продължаваш ли?")) return;
+      state = s; save(); tab = "today"; render();
+    } catch { alert("Файлът не е валидно копие на Слим План."); }
+  };
+  $("#delete").onclick = () => {
+    if (!confirm(`Да изтрия ли профила „${p.name}“ и всичките му записи? Това не може да се върне.`)) return;
+    state.profiles = state.profiles.filter(x => x.id !== p.id);
+    delete state.data[p.id];
+    state.activeId = state.profiles[0]?.id || null;
+    save(); tab = "today"; render();
+  };
+}
+
+function renderProfileForm(p) {
+  const v = p || { name: "", sex: "f", age: "", height: "", weight: "", goal: "", activity: 1.375, diet: {} };
+  $("#tabs").hidden = true;
+  $("#view").innerHTML = `
+    <div class="card">
+      <h2>${p ? "Редактирай профила" : state.profiles.length ? "Нов профил" : "Добре дошъл! 👋"}</h2>
+      ${p ? "" : `<p class="muted small">Попълни няколко неща за себе си и ще изчислим колко калории да приемаш на ден, за да отслабваш постепенно и безопасно.</p>`}
+      <form id="pf">
+        <label>Име</label><input name="name" required maxlength="30" value="${esc(v.name)}" placeholder="напр. Мама">
+        <div class="grid2">
+          <div><label>Пол</label><select name="sex"><option value="f" ${v.sex === "f" ? "selected" : ""}>Жена</option><option value="m" ${v.sex === "m" ? "selected" : ""}>Мъж</option></select></div>
+          <div><label>Възраст</label><input name="age" type="number" inputmode="numeric" min="14" max="100" required value="${v.age}"></div>
+          <div><label>Ръст (см)</label><input name="height" type="number" inputmode="numeric" min="120" max="230" required value="${v.height}"></div>
+          <div><label>Тегло (кг)</label><input name="weight" type="number" inputmode="decimal" step="0.1" min="30" max="300" required value="${p ? currentWeight(p) : ""}"></div>
+        </div>
+        <label>Целево тегло (кг)</label><input name="goal" type="number" inputmode="decimal" step="0.1" min="30" max="300" required value="${v.goal}">
+        <label>Колко се движиш</label>
+        <select name="activity">${ACTIVITY.map(a => `<option value="${a.v}" ${a.v == v.activity ? "selected" : ""}>${a.name}</option>`).join("")}</select>
+        <label>Хранене</label>
+        <label class="check"><input type="checkbox" name="veg" ${v.diet.veg ? "checked" : ""}>Вегетарианско</label>
+        <label class="check"><input type="checkbox" name="noFish" ${v.diet.noFish ? "checked" : ""}>Без риба</label>
+        <label class="check"><input type="checkbox" name="glutenFree" ${v.diet.glutenFree ? "checked" : ""}>Без глутен</label>
+        <p id="goalWarn" class="notice" hidden></p>
+        <div class="row" style="margin-top:12px">
+          ${state.profiles.length ? `<button type="button" class="secondary grow" id="cancel">Отказ</button>` : ""}
+          <button class="grow">Запази</button>
+        </div>
+      </form>
+    </div>
+    ${DISCLAIMER}`;
+
+  if ($("#cancel")) $("#cancel").onclick = () => render();
+  $("#pf").onsubmit = e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const num = k => parseFloat(String(f.get(k)).replace(",", "."));
+    const data = {
+      name: f.get("name").trim(), sex: f.get("sex"), age: num("age"), height: num("height"),
+      weight: num("weight"), goal: num("goal"), activity: num("activity"),
+      diet: { veg: !!f.get("veg"), noFish: !!f.get("noFish"), glutenFree: !!f.get("glutenFree") },
+    };
+    // Не позволяваме цел под нормалното тегло (ИТМ 18,5).
+    const minGoal = Math.ceil(18.5 * (data.height / 100) ** 2);
+    if (data.goal < minGoal) {
+      const w = $("#goalWarn");
+      w.hidden = false;
+      w.textContent = `При ръст ${data.height} см здравословното тегло е поне ${minGoal} кг. Избери цел от ${minGoal} кг нагоре.`;
+      return;
+    }
+    if (p) {
+      const changedDiet = JSON.stringify(p.diet) !== JSON.stringify(data.diet);
+      Object.assign(p, data);
+      const today = dateKey(), w = pdata().weights;
+      const last = w[w.length - 1];
+      if (!last || last.kg !== data.weight) {
+        pdata().weights = w.filter(e => e.date !== today).concat({ date: today, kg: data.weight });
+      }
+      if (changedDiet) delete pdata().plans[today]; // новото меню ще спазва новите предпочитания
+    } else {
+      const np = { id: uid(), disliked: [], ...data };
+      state.profiles.push(np);
+      state.activeId = np.id;
+      pdata().weights = [{ date: dateKey(), kg: data.weight }];
+    }
+    save(); tab = "today"; render();
+  };
+}
+
+// ---------- Добавяне на храна ----------
+function openAddFood(key) {
+  const dlg = $("#dialog");
+  const hour = new Date().getHours();
+  let slot = hour < 11 ? "breakfast" : hour < 15 ? "lunch" : hour < 18 ? "snack" : "dinner";
+  dlg.innerHTML = `
+    <div class="row between"><h2>Добави храна</h2><button class="ghost" id="close">✕</button></div>
+    <div class="seg" id="seg">${SLOTS.map(s => `<button data-slot="${s.key}">${s.name}</button>`).join("")}</div>
+    <input id="q" type="search" placeholder="Търси: банан, пилешко, хляб…" style="margin-top:10px" autocomplete="off">
+    <div class="results" id="res"></div>
+    <details style="margin-top:10px"><summary class="muted">Въведи ръчно (име и калории)</summary>
+      <div class="grid2"><div><label>Име</label><input id="mName"></div><div><label>Калории</label><input id="mKcal" type="number" inputmode="numeric" min="1" max="5000"></div></div>
+      <button class="full" id="mAdd" style="margin-top:10px">Добави</button>
+    </details>`;
+  const setSlot = s => { slot = s; dlg.querySelectorAll("[data-slot]").forEach(b => b.classList.toggle("on", b.dataset.slot === s)); };
+  setSlot(slot);
+  dlg.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => setSlot(b.dataset.slot));
+
+  const list = q => {
+    const s = q.trim().toLowerCase();
+    const found = FOODS.filter(f => !s || f.name.toLowerCase().includes(s));
+    $("#res").innerHTML = found.map(f => `<button data-food="${FOODS.indexOf(f)}"><span>${esc(f.name)}</span><span class="muted">${f.kcal} kcal/100 г</span></button>`).join("")
+      || `<p class="muted">Няма такава храна в базата. Въведи я ръчно отдолу.</p>`;
+    $("#res").querySelectorAll("[data-food]").forEach(b => b.onclick = () => askAmount(FOODS[b.dataset.food]));
+  };
+  const askAmount = f => {
+    $("#res").innerHTML = `
+      <h3>${esc(f.name)}</h3>
+      <label>Количество (г)${f.unitName ? ` · 1 ${f.unitName} ≈ ${f.unit} г` : ""}</label>
+      <input id="grams" type="number" inputmode="numeric" min="1" max="3000" value="${f.unit}">
+      <p id="calc" class="muted"></p>
+      <button class="full" id="ok">Добави</button>`;
+    const g = $("#grams"), upd = () => { $("#calc").textContent = `${round(f.kcal * (+g.value || 0) / 100)} kcal`; };
+    g.oninput = upd; upd(); g.focus(); g.select();
+    $("#ok").onclick = () => {
+      const grams = +g.value;
+      if (!(grams > 0)) return;
+      const k = grams / 100;
+      addEntry(key, { name: f.name, grams, slot, kcal: f.kcal * k, p: f.p * k, c: f.c * k, f: f.f * k });
+      dlg.close(); render();
+    };
+  };
+  $("#q").oninput = e => list(e.target.value);
+  $("#close").onclick = () => dlg.close();
+  $("#mAdd").onclick = () => {
+    const name = $("#mName").value.trim() || "Храна", kcal = +$("#mKcal").value;
+    if (!(kcal > 0)) return alert("Въведи калориите.");
+    addEntry(key, { name, slot, kcal, p: 0, c: 0, f: 0 });
+    dlg.close(); render();
+  };
+  list("");
+  dlg.showModal();
+}
+
+// ---------- Старт ----------
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+$("#profileBtn").onclick = () => { tab = "profile"; render(); };
+// Нов ден след полунощ, докато приложението е отворено
+document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
+
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+render();

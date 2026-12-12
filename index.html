@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f9e6e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Слим План">
+  <title>Слим План</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Слим План</h1>
+    <button id="profileBtn" class="chip" hidden></button>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabs" id="tabs" hidden>
+    <button data-tab="today" class="active"><span>📊</span>Днес</button>
+    <button data-tab="menu"><span>🍽️</span>Меню</button>
+    <button data-tab="weight"><span>⚖️</span>Тегло</button>
+    <button data-tab="profile"><span>👤</span>Профил</button>
+  </nav>
+
+  <dialog id="dialog"></dialog>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
