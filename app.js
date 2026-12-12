@@ -20,6 +20,16 @@ function pdata() {
   return state.data[id];
 }
 
+// ---------- Тема ----------
+const darkMedia = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const choice = state.theme || "auto";
+  const t = choice === "auto" ? (darkMedia.matches ? "dark" : "light") : choice;
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]').content = t === "dark" ? "#1b2220" : "#2f9e6e";
+}
+darkMedia.addEventListener("change", applyTheme);
+
 // ---------- Помощни ----------
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -564,6 +574,12 @@ function renderProfile() {
       <button class="full" id="newProfile" style="margin-top:10px">+ Нов профил</button>
     </div>
     <div class="card">
+      <h2>Тема</h2>
+      <div class="seg theme">${[["light", "☀️ Светла"], ["dark", "🌙 Тъмна"], ["auto", "📱 Като телефона"]].map(([v, n]) =>
+        `<button data-settheme="${v}" class="${(state.theme || "auto") === v ? "on" : ""}">${n}</button>`).join("")}</div>
+      <p class="muted small">Важи за всички профили на това устройство.</p>
+    </div>
+    <div class="card">
       <h2>Резервно копие</h2>
       <p class="muted small">Данните се пазят само на този телефон. Свали копие от време на време, за да не ги загубиш при смяна на телефона.</p>
       <div class="row"><button class="secondary grow" id="export">Свали копие</button>
@@ -575,6 +591,9 @@ function renderProfile() {
     ${DISCLAIMER}`;
 
   $("#edit").onclick = () => renderProfileForm(p);
+  document.querySelectorAll("[data-settheme]").forEach(b => b.onclick = () => {
+    state.theme = b.dataset.settheme; save(); applyTheme(); render();
+  });
   $("#newProfile").onclick = () => renderProfileForm(null);
   document.querySelectorAll("[data-switch]").forEach(b => b.onclick = () => { state.activeId = b.dataset.switch; save(); tab = "today"; render(); });
   $("#export").onclick = () => {
@@ -735,4 +754,5 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rend
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
+applyTheme();
 render();

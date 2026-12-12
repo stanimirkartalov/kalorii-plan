@@ -1,6 +1,6 @@
 // Офлайн работа: файловете на приложението се пазят в кеша.
 // При промяна на файловете вдигни версията, за да се обнови кешът.
-const CACHE = "slimplan-v3";
+const CACHE = "slimplan-v4";
 const FILES = ["./", "index.html", "style.css", "app.js", "data.js", "recipes.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 
