@@ -1,7 +1,7 @@
 // Офлайн работа: файловете на приложението се пазят в кеша.
 // При промяна на файловете вдигни версията, за да се обнови кешът.
-const CACHE = "slimplan-v2";
-const FILES = ["./", "index.html", "style.css", "app.js", "data.js", "manifest.webmanifest",
+const CACHE = "slimplan-v3";
+const FILES = ["./", "index.html", "style.css", "app.js", "data.js", "recipes.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
@@ -14,6 +14,14 @@ self.addEventListener("activate", e => {
 // Първо от мрежата (за да идват новите версии), а без интернет – от кеша.
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
+  const url = new URL(e.request.url);
+  // Снимките от Wikipedia: първо от кеша, за да се виждат и без интернет.
+  if (url.hostname === "upload.wikimedia.org") {
+    e.respondWith(caches.open("slimplan-img").then(c => c.match(e.request).then(hit => hit ||
+      fetch(e.request).then(r => { c.put(e.request, r.clone()); return r; }))));
+    return;
+  }
+  if (url.origin !== location.origin) return;
   e.respondWith(
     fetch(e.request).then(r => {
       const copy = r.clone();

@@ -152,7 +152,7 @@ function render() {
   if (!p) return renderProfileForm(null);
   $("#profileBtn").textContent = "👤 " + p.name;
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  ({ today: renderToday, menu: renderMenu, weight: renderWeight, profile: renderProfile })[tab]();
+  ({ today: renderToday, menu: renderMenu, shop: renderShop, weight: renderWeight, profile: renderProfile })[tab]();
   window.scrollTo(0, 0);
 }
 
@@ -171,18 +171,21 @@ function renderToday() {
     const list = entries.filter(e => (e.slot || "other") === s.key);
     if (!list.length) return "";
     return `<h3 style="margin-top:10px">${slotName(s.key)} <span class="muted small">${round(sum(list).kcal)} kcal</span></h3>` +
-      list.map(e => `<div class="item"><div class="grow">${esc(e.name)}${e.grams ? ` <span class="muted small">${e.grams} г</span>` : ""}</div>
+      list.map(e => `<div class="item"><div class="grow">${e.mealId ? `<a href="#" class="meal-link" data-recipe="${e.mealId}" data-f="${e.factor || 1}">${esc(e.name)}</a>` : esc(e.name)}${e.grams ? ` <span class="muted small">${e.grams} г</span>` : ""}</div>
         <span class="kcal">${round(e.kcal)}</span><button class="ghost" data-del="${e.id}" aria-label="Изтрий">✕</button></div>`).join("");
   }).join("");
 
   $("#view").innerHTML = `
     ${t.notes.map(n => `<div class="notice">${esc(n)}</div>`).join("")}
-    <div class="card">
-      <div class="row between">
-        <div><div class="muted">${left >= 0 ? "Остават" : "Над лимита с"}</div><div class="big">${Math.abs(round(left))} <span class="muted" style="font-size:16px">kcal</span></div></div>
-        <div style="text-align:right"><div class="muted">Изядени</div><b>${round(tot.kcal)}</b> / ${t.target}</div>
+    <div class="card hero-card">
+      <div class="row" style="gap:16px">
+        ${ring(pct, left < 0)}
+        <div class="grow">
+          <div class="muted">${left >= 0 ? "Остават за днес" : "Над лимита с"}</div>
+          <div class="big">${Math.abs(round(left))} <span class="muted" style="font-size:16px">kcal</span></div>
+          <div class="small">Изядени <b>${round(tot.kcal)}</b> от ${t.target} kcal</div>
+        </div>
       </div>
-      <div class="bar ${left < 0 ? "over" : ""}"><div style="width:${pct}%"></div></div>
       <div class="macros">
         <div><b>${round(tot.p)} г</b><span class="muted small">Протеин<br>цел ~${proteinGoal} г</span></div>
         <div><b>${round(tot.c)} г</b><span class="muted small">Въглехидрати</span></div>
@@ -197,6 +200,7 @@ function renderToday() {
     ${DISCLAIMER}`;
 
   $("#addFood").onclick = () => openAddFood(key);
+  document.querySelectorAll("[data-recipe]").forEach(a => a.onclick = e => { e.preventDefault(); openMeal(a.dataset.recipe, +a.dataset.f); });
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
     const d = pdata().diary;
     const removed = d[key].find(e => e.id === b.dataset.del);
@@ -205,6 +209,15 @@ function renderToday() {
     if (removed?.planSlot && pdata().plans[key]) Object.assign(pdata().plans[key][removed.planSlot], { eaten: false, factor: 1 });
     save(); render();
   });
+}
+
+function ring(pct, over) {
+  const r = 44, c = 2 * Math.PI * r;
+  return `<svg class="ring" viewBox="0 0 110 110" width="104" height="104" aria-hidden="true">
+    <circle cx="55" cy="55" r="${r}" fill="none" stroke="var(--line)" stroke-width="12"/>
+    <circle cx="55" cy="55" r="${r}" fill="none" stroke="${over ? "var(--danger)" : "var(--accent)"}" stroke-width="12"
+      stroke-linecap="round" stroke-dasharray="${c * pct / 100} ${c}" transform="rotate(-90 55 55)"/>
+    <text x="55" y="61" text-anchor="middle" font-size="20" font-weight="700" fill="var(--text)">${round(pct)}%</text></svg>`;
 }
 
 function weekChart(target) {
@@ -229,31 +242,139 @@ function weekChart(target) {
     <p class="muted small">Средно ${avg} kcal на ден (за дните със записи).</p>`;
 }
 
+// ---------- Снимки (безплатно, от Wikipedia) ----------
+const IMG_KEY = "slimplan.img";
+let imgCache = {};
+try { imgCache = JSON.parse(localStorage.getItem(IMG_KEY)) || {}; } catch (e) { /* няма кеш */ }
+const imgPending = {};
+function photoUrl(q) {
+  if (q in imgCache) return Promise.resolve(imgCache[q]);
+  if (imgPending[q]) return imgPending[q];
+  const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search" +
+    "&gsrnamespace=0&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=640&gsrsearch=" + encodeURIComponent(q);
+  imgPending[q] = fetch(url).then(r => r.json()).then(j => {
+    const pages = Object.values(j.query?.pages || {}).sort((a, b) => a.index - b.index);
+    const hit = pages.find(p => p.thumbnail && !/\.svg/i.test(p.thumbnail.source));
+    imgCache[q] = hit ? hit.thumbnail.source : "";
+    localStorage.setItem(IMG_KEY, JSON.stringify(imgCache));
+    return imgCache[q];
+  }).catch(() => "").finally(() => { delete imgPending[q]; });
+  return imgPending[q];
+}
+const SLOT_EMOJI = { breakfast: "🥣", lunch: "🍲", snack: "🍎", dinner: "🥗" };
+function slotOf(id) { return Object.keys(MEALS).find(k => MEALS[k].some(m => m.id === id)); }
+function photoBox(id, cls = "") {
+  const r = RECIPES[id] || {};
+  return `<div class="photo ${cls}" data-photo="${esc(r.img || "")}"><span>${SLOT_EMOJI[slotOf(id)] || "🍽️"}</span></div>`;
+}
+function loadPhotos(root = document) {
+  root.querySelectorAll("[data-photo]").forEach(el => {
+    const q = el.dataset.photo;
+    el.removeAttribute("data-photo");
+    if (!q) return;
+    photoUrl(q).then(u => {
+      if (!u) return;
+      const img = new Image();
+      img.alt = "";
+      img.loading = "lazy";
+      img.onload = () => el.classList.add("loaded");
+      img.src = u;
+      el.appendChild(img);
+    });
+  });
+}
+
+// ---------- Количества ----------
+const FRAC = { 0.25: "¼", 0.5: "½", 0.75: "¾" };
+function fmtQty(q, unit = "г") {
+  if (q == null) return "по вкус";
+  if (unit === "г" || unit === "мл") {
+    const step = q < 50 ? 5 : 10;
+    return `${Math.max(step, Math.round(q / step) * step)} ${unit}`;
+  }
+  let v = Math.round(q * 4) / 4;
+  if (v === 0) v = 0.25;
+  const whole = Math.floor(v), frac = v - whole;
+  return `${whole || ""}${FRAC[frac] || ""} ${unit}`.trim();
+}
+const scaledIng = (id, k) => (RECIPES[id]?.ing || []).map(([name, qty, unit]) =>
+  ({ name, qty: qty == null ? null : qty * k, unit: qty == null ? null : unit || "г" }));
+
+// ---------- Списък за пазар ----------
+function shopList() { const d = pdata(); return d.shop = d.shop || []; }
+function addToShop(items) {
+  const list = shopList();
+  let added = 0;
+  for (const it of items) {
+    const same = list.find(x => !x.done && x.name === it.name && x.unit === it.unit);
+    if (same) { if (same.qty != null && it.qty != null) same.qty += it.qty; }
+    else { list.push({ id: uid(), name: it.name, qty: it.qty, unit: it.unit, done: false }); }
+    added++;
+  }
+  save();
+  return added;
+}
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  ($("#dialog").open ? $("#dialog") : document.body).appendChild(t);
+  setTimeout(() => t.remove(), 2200);
+}
+
+function shopToday() {
+  const portions = planPortions(dateKey());
+  const items = SLOTS.filter(s => !portions[s.key].eaten).flatMap(s => scaledIng(portions[s.key].meal.id, portions[s.key].factor));
+  if (!items.length) return toast("Всички ястия за днес са изядени.");
+  addToShop(items);
+  toast("Добавено в списъка за пазар 🛒");
+  if (tab === "shop") render();
+}
+
+// ---------- Меню ----------
 function renderMenu() {
   const key = dateKey();
   const portions = planPortions(key);
   $("#view").innerHTML = `
-    <div class="card">
-      <h2>Предложение за днес</h2>
-      <p class="muted small">Порциите се нагласят спрямо това, което вече си изял днес.</p>
-      ${SLOTS.map(s => {
-        const x = portions[s.key], m = x.meal, k = round(m.kcal * x.factor);
-        return `<div class="meal ${x.eaten ? "done" : ""}">
-          <div class="slot">${s.name}${x.eaten ? " ✓" : ""}</div>
-          <div class="name">${esc(m.name)}${x.factor !== 1 ? `<span class="badge">порция ×${x.factor}</span>` : ""}</div>
-          <div class="muted small">${k} kcal · П ${round(m.p * x.factor)} г · В ${round(m.c * x.factor)} г · М ${round(m.f * x.factor)} г</div>
-          ${x.tight ? `<div class="muted small">⚠️ Днешният лимит почти е изчерпан. Избери нещо леко.</div>` : ""}
-          ${x.eaten ? "" : `<div class="actions">
-            <button data-eat="${s.key}">Изядох го</button>
-            <button class="secondary" data-swap="${s.key}">Друго</button>
-            <button class="ghost" data-never="${s.key}" title="Не ми харесва">🚫</button></div>`}
-        </div>`;
-      }).join("")}
-    </div>
+    <h2 class="section">Предложение за днес</h2>
+    <p class="muted small" style="margin:-4px 4px 10px">Докосни ястие за рецепта, продукти и снимка. Порциите се нагласят спрямо изядените калории за деня.</p>
+    ${SLOTS.map(s => {
+      const x = portions[s.key], m = x.meal, k = round(m.kcal * x.factor);
+      const grams = Math.round((RECIPES[m.id]?.g || 0) * x.factor / 10) * 10;
+      return `<div class="meal-card ${x.eaten ? "done" : ""}">
+        <button class="open" data-open="${s.key}" aria-label="Рецепта: ${esc(m.name)}">
+          ${photoBox(m.id)}
+          <div class="body">
+            <div class="slot">${s.name}${x.eaten ? " · изядено ✓" : ""}</div>
+            <div class="name">${esc(m.name)}</div>
+            <div class="muted small">${k} kcal · порция ~${grams} г${x.factor !== 1 ? ` <span class="badge">×${x.factor}</span>` : ""}</div>
+            ${x.tight ? `<div class="muted small">⚠️ Лимитът за днес почти е изчерпан. Избери нещо леко.</div>` : ""}
+          </div>
+        </button>
+        ${x.eaten ? "" : `<div class="actions">
+          <button data-eat="${s.key}">✓ Изядох го</button>
+          <button class="secondary" data-swap="${s.key}">↻ Друго</button>
+          <button class="ghost" data-never="${s.key}" title="Не ми харесва">🚫</button></div>`}
+      </div>`;
+    }).join("")}
+    <button class="secondary full" id="shopAll">🛒 Продуктите за днешното меню → в списъка за пазар</button>
     <p class="muted small" style="text-align:center">🚫 = „не ми харесва“: ястието няма да се предлага повече.</p>
     ${DISCLAIMER}`;
+  loadPhotos($("#view"));
 
   const plan = getPlan(key);
+  const eat = s => {
+    const x = planPortions(key)[s], m = x.meal;
+    addEntry(key, { name: m.name + (x.factor !== 1 ? ` (×${x.factor})` : ""), slot: s, planSlot: s, mealId: m.id, factor: x.factor,
+      kcal: m.kcal * x.factor, p: m.p * x.factor, c: m.c * x.factor, f: m.f * x.factor });
+    plan[s].eaten = true;
+    plan[s].factor = x.factor;
+    save(); render();
+  };
+  document.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
+    const s = b.dataset.open, x = portions[s];
+    openMeal(x.meal.id, x.factor, x.eaten ? null : () => eat(s));
+  });
   document.querySelectorAll("[data-swap]").forEach(b => b.onclick = () => {
     const s = b.dataset.swap;
     plan[s].id = pick(allowedMeals(s, profile()), [plan[s].id]).id;
@@ -265,14 +386,96 @@ function renderMenu() {
     plan[s].id = pick(allowedMeals(s, p), [plan[s].id]).id;
     save(); render();
   });
-  document.querySelectorAll("[data-eat]").forEach(b => b.onclick = () => {
-    const s = b.dataset.eat, x = portions[s], m = x.meal;
-    addEntry(key, { name: m.name + (x.factor !== 1 ? ` (×${x.factor})` : ""), slot: s, planSlot: s,
-      kcal: m.kcal * x.factor, p: m.p * x.factor, c: m.c * x.factor, f: m.f * x.factor });
-    plan[s].eaten = true;
-    plan[s].factor = x.factor;
-    save(); render();
+  document.querySelectorAll("[data-eat]").forEach(b => b.onclick = () => eat(b.dataset.eat));
+  $("#shopAll").onclick = shopToday;
+}
+
+// ---------- Страница на ястие ----------
+function openMeal(id, factor = 1, onEat = null) {
+  const m = mealById(id), r = RECIPES[id] || { ing: [], steps: [], g: 0 };
+  const dlg = $("#dialog");
+  let servings = 1;
+  const q = encodeURIComponent("рецепта " + m.name.replace(/\(.*?\)/g, ""));
+  const draw = () => {
+    const k = factor * servings;
+    dlg.innerHTML = `
+      <div class="sheet">
+        <div class="hero">${photoBox(id, "big")}<button class="close" id="close" aria-label="Затвори">✕</button></div>
+        <div class="sheet-body">
+          <h2>${esc(m.name)}</h2>
+          <div class="facts">
+            <div><b>${round(m.kcal * factor)}</b><span>kcal</span></div>
+            <div><b>~${Math.round(r.g * factor / 10) * 10} г</b><span>порция</span></div>
+            <div><b>${round(m.p * factor)} г</b><span>протеин</span></div>
+            <div><b>${round(m.c * factor)}/${round(m.f * factor)}</b><span>въгл./мазн.</span></div>
+          </div>
+          ${factor !== 1 ? `<p class="muted small">Порцията е ×${factor} спрямо рецептата, за да пасне на дневния ти лимит.</p>` : ""}
+          <div class="row between" style="margin-top:14px">
+            <h3 style="margin:0">Продукти</h3>
+            <div class="stepper"><button id="minus" aria-label="По-малко порции">−</button><span>${servings} ${servings === 1 ? "порция" : "порции"}</span><button id="plus" aria-label="Повече порции">+</button></div>
+          </div>
+          <ul class="ing">${scaledIng(id, k).map(i => `<li><span>${esc(i.name)}</span><b>${fmtQty(i.qty, i.unit)}</b></li>`).join("")}</ul>
+          <button class="secondary full" id="toShop">🛒 Добави продуктите в списъка за пазар</button>
+          <h3 style="margin-top:16px">Приготвяне</h3>
+          <ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
+          ${onEat ? `<button class="full" id="eatIt" style="margin-top:6px">✓ Изядох го</button>` : ""}
+          <div class="row" style="margin-top:10px">
+            <a class="btn link grow" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">🔎 Още рецепти</a>
+            <a class="btn link grow" href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener">▶️ Видео</a>
+          </div>
+          <p class="muted small" style="margin-top:10px">Снимката е от Wikipedia и е само за ориентир. Калориите са приблизителни.</p>
+        </div>
+      </div>`;
+    loadPhotos(dlg);
+    $("#close").onclick = () => dlg.close();
+    $("#minus").onclick = () => { if (servings > 1) { servings--; draw(); } };
+    $("#plus").onclick = () => { if (servings < 8) { servings++; draw(); } };
+    $("#toShop").onclick = () => { addToShop(scaledIng(id, k)); toast("Добавено в списъка за пазар 🛒"); };
+    if (onEat) $("#eatIt").onclick = () => { dlg.close(); onEat(); };
+  };
+  draw();
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
+}
+
+// ---------- Пазар ----------
+function renderShop() {
+  const list = shopList();
+  const open = list.filter(x => !x.done), done = list.filter(x => x.done);
+  const row = x => `<label class="shop-item ${x.done ? "done" : ""}"><input type="checkbox" data-tick="${x.id}" ${x.done ? "checked" : ""}>
+      <span class="grow">${esc(x.name)}</span><b>${x.qty == null ? "" : fmtQty(/^бр/.test(x.unit) ? Math.ceil(x.qty - 0.01) : x.qty, x.unit)}</b>
+      <button class="ghost" data-sdel="${x.id}" aria-label="Изтрий">✕</button></label>`;
+  $("#view").innerHTML = `
+    <div class="card">
+      <h2>Списък за пазар</h2>
+      <div class="row"><input id="newItem" placeholder="Добави продукт, напр. хляб" maxlength="60"><button id="addItem">+</button></div>
+      <button class="secondary full" id="fromMenu" style="margin-top:10px">🍽️ Добави продуктите за днешното меню</button>
+    </div>
+    <div class="card">
+      ${open.length ? open.map(row).join("") : `<p class="muted">Списъкът е празен. Отвори ястие от „Меню“ и натисни „Добави продуктите в списъка за пазар“.</p>`}
+    </div>
+    ${done.length ? `<div class="card"><div class="row between"><h3 style="margin:0">Купени (${done.length})</h3><button class="ghost" id="clearDone">Изчисти</button></div>${done.map(row).join("")}</div>` : ""}
+    ${list.length ? `<button class="danger full" id="clearAll">Изтрий целия списък</button>` : ""}`;
+
+  const add = () => {
+    const v = $("#newItem").value.trim();
+    if (!v) return;
+    addToShop([{ name: v, qty: null, unit: null }]);
+    render();
+  };
+  $("#addItem").onclick = add;
+  $("#newItem").onkeydown = e => { if (e.key === "Enter") add(); };
+  $("#fromMenu").onclick = shopToday;
+  document.querySelectorAll("[data-tick]").forEach(c => c.onchange = () => {
+    const it = list.find(x => x.id === c.dataset.tick);
+    it.done = c.checked; save(); render();
   });
+  document.querySelectorAll("[data-sdel]").forEach(b => b.onclick = e => {
+    e.preventDefault();
+    pdata().shop = list.filter(x => x.id !== b.dataset.sdel); save(); render();
+  });
+  if ($("#clearDone")) $("#clearDone").onclick = () => { pdata().shop = open; save(); render(); };
+  if ($("#clearAll")) $("#clearAll").onclick = () => { if (confirm("Да изтрия ли целия списък?")) { pdata().shop = []; save(); render(); } };
 }
 
 function renderWeight() {
@@ -474,7 +677,7 @@ function openAddFood(key) {
   const dlg = $("#dialog");
   const hour = new Date().getHours();
   let slot = hour < 11 ? "breakfast" : hour < 15 ? "lunch" : hour < 18 ? "snack" : "dinner";
-  dlg.innerHTML = `
+  dlg.innerHTML = `<div class="sheet-body">
     <div class="row between"><h2>Добави храна</h2><button class="ghost" id="close">✕</button></div>
     <div class="seg" id="seg">${SLOTS.map(s => `<button data-slot="${s.key}">${s.name}</button>`).join("")}</div>
     <input id="q" type="search" placeholder="Търси: банан, пилешко, хляб…" style="margin-top:10px" autocomplete="off">
@@ -482,7 +685,7 @@ function openAddFood(key) {
     <details style="margin-top:10px"><summary class="muted">Въведи ръчно (име и калории)</summary>
       <div class="grid2"><div><label>Име</label><input id="mName"></div><div><label>Калории</label><input id="mKcal" type="number" inputmode="numeric" min="1" max="5000"></div></div>
       <button class="full" id="mAdd" style="margin-top:10px">Добави</button>
-    </details>`;
+    </details></div>`;
   const setSlot = s => { slot = s; dlg.querySelectorAll("[data-slot]").forEach(b => b.classList.toggle("on", b.dataset.slot === s)); };
   setSlot(slot);
   dlg.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => setSlot(b.dataset.slot));

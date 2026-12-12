@@ -155,3 +155,57 @@ dialog h2 { margin: 0 0 8px; font-size: 18px; }
 .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
 .seg button { padding: 8px 2px; font-size: 13px; background: var(--bg); color: var(--text); }
 .seg button.on { background: var(--accent); color: #fff; }
+
+/* ---------- Версия 2: снимки, рецепти, пазар ---------- */
+.topbar { background: linear-gradient(135deg, #2f9e6e, #46b98a); color: #fff; border-bottom: 0; }
+.topbar .chip { background: rgba(255,255,255,.22); color: #fff; }
+.tabs { grid-template-columns: repeat(5, 1fr); }
+h2.section { font-size: 19px; margin: 6px 4px 8px; }
+.hero-card .ring { flex: none; }
+
+.photo {
+  position: relative; overflow: hidden; flex: none;
+  width: 96px; height: 96px; border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent-soft), #fdf0dc);
+  display: flex; align-items: center; justify-content: center; font-size: 38px;
+}
+.photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+.photo.loaded img { opacity: 1; }
+.photo.big { width: 100%; height: 220px; border-radius: 0; font-size: 72px; }
+
+.meal-card { background: var(--card); border-radius: var(--radius); padding: 10px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.07); }
+.meal-card .open { display: flex; gap: 12px; width: 100%; background: transparent; color: var(--text); padding: 0; text-align: left; align-items: center; }
+.meal-card .body { min-width: 0; }
+.meal-card .slot { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.meal-card .name { font-weight: 600; margin: 2px 0 4px; line-height: 1.25; }
+.meal-card .actions { display: flex; gap: 8px; margin-top: 10px; }
+.meal-card .actions button { flex: 1; }
+.meal-card .actions .ghost { flex: 0 0 44px; }
+.meal-card.done { opacity: .65; }
+.meal-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+
+dialog { padding: 0; overflow-y: auto; }
+.sheet .hero { position: relative; }
+.sheet .close { position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,.45); color: #fff; border-radius: 999px; width: 38px; height: 38px; min-height: 0; padding: 0; }
+.sheet-body { padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); }
+.facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; text-align: center; }
+.facts div { background: var(--bg); border-radius: 10px; padding: 8px 2px; }
+.facts b { display: block; font-size: 15px; }
+.facts span { font-size: 11px; color: var(--muted); }
+.ing { list-style: none; padding: 0; margin: 8px 0 12px; }
+.ing li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); }
+.ing b { white-space: nowrap; font-weight: 600; }
+.steps { padding-left: 22px; margin: 6px 0 12px; }
+.steps li { margin-bottom: 8px; }
+.stepper { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.stepper button { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 20px; }
+a.btn.link { display: block; text-align: center; text-decoration: none; background: var(--bg); color: var(--text); }
+
+.shop-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); margin: 0; color: var(--text); font-size: 16px; }
+.shop-item:first-child { border-top: 0; }
+.shop-item b { white-space: nowrap; font-weight: 600; }
+.shop-item.done span, .shop-item.done b { text-decoration: line-through; color: var(--muted); }
+.shop-item input { width: 22px; height: 22px; margin: 0; transform: none; accent-color: var(--accent); }
+
+.toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: #1d2521; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 50; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
