@@ -211,3 +211,15 @@ a.btn.link { display: block; text-align: center; text-decoration: none; backgrou
 
 .seg.theme { grid-template-columns: repeat(3, 1fr); }
 .seg.theme button { min-height: 44px; font-size: 14px; }
+
+/* ---------- Версия 4: дни, каталог ---------- */
+.days { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: none; }
+.days::-webkit-scrollbar { display: none; }
+.days button { flex: none; min-height: 38px; padding: 6px 12px; border-radius: 999px; font-size: 14px; background: var(--card); color: var(--text); border: 1px solid var(--line); }
+.days button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.sheet .close.back { right: auto; left: 10px; font-size: 20px; }
+.photo.sm { width: 56px; height: 56px; border-radius: 10px; font-size: 24px; }
+.cat { margin-top: 8px; }
+.cat-row { display: flex; align-items: center; gap: 12px; width: 100%; background: transparent; color: var(--text); text-align: left; border-radius: 0; border-bottom: 1px solid var(--line); padding: 8px 2px; }
+.cat-row .name { display: block; font-weight: 600; line-height: 1.25; }
+.cat-row .small { display: block; }

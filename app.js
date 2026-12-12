@@ -114,20 +114,52 @@ function pick(list, exclude = []) {
   const from = pool.length ? pool : list;
   return from[Math.floor(Math.random() * from.length)];
 }
+// ID-та на ястията в същото хранене в съседните дни (за разнообразие).
+function nearbyIds(key, slot, span = 3) {
+  const d = pdata(), out = [];
+  for (let n = -span; n <= span; n++) {
+    const id = n && d.plans[addDays(key, n)]?.[slot]?.id;
+    if (id) out.push(id);
+  }
+  return out;
+}
 function getPlan(key) {
   const p = profile(), d = pdata();
   if (!d.plans[key]) {
-    // Избягваме ястията от последните 3 дни, за да има разнообразие.
-    const recent = [1, 2, 3].map(n => d.plans[addDays(key, -n)] || {});
     d.plans[key] = {};
-    for (const s of SLOTS) {
-      const used = recent.map(r => r[s.key]?.id).filter(Boolean);
-      d.plans[key][s.key] = { id: pick(allowedMeals(s.key, p), used).id, eaten: false };
-    }
+    for (const s of SLOTS) d.plans[key][s.key] = { id: pick(allowedMeals(s.key, p), nearbyIds(key, s.key)).id, eaten: false };
     save();
   }
   return d.plans[key];
 }
+// „Друго“: минава през всички подходящи ястия, преди да повтори някое.
+function nextMeal(key, slot) {
+  const cur = getPlan(key)[slot];
+  const list = allowedMeals(slot, profile());
+  cur.seen = [...new Set([...(cur.seen || []), cur.id])].filter(id => list.some(m => m.id === id));
+  let pool = list.filter(m => !cur.seen.includes(m.id));
+  if (!pool.length) { cur.seen = [cur.id]; pool = list.filter(m => m.id !== cur.id); }
+  if (!pool.length) return;
+  const near = nearbyIds(key, slot);
+  const fresh = pool.filter(m => !near.includes(m.id));
+  cur.id = pick(fresh.length ? fresh : pool).id;
+}
+
+// ---------- Дни за планиране (днес + 6 напред) ----------
+function weekDays() { const t = dateKey(); return [...Array(7)].map((_, i) => addDays(t, i)); }
+function dayLabel(key, long = false) {
+  const t = dateKey();
+  if (key === t) return long ? "днес" : "Днес";
+  if (key === addDays(t, 1)) return long ? "утре" : "Утре";
+  const [y, m, d] = key.split("-").map(Number);
+  const wd = new Date(y, m - 1, d).toLocaleDateString("bg-BG", { weekday: long ? "long" : "short" });
+  return long ? wd : `${wd} ${d}`;
+}
+function dayChips(selected, attr) {
+  return `<div class="days">${weekDays().map(k =>
+    `<button ${attr}="${k}" class="${k === selected ? "on" : ""}">${dayLabel(k)}</button>`).join("")}</div>`;
+}
+
 const mealById = id => Object.values(MEALS).flat().find(m => m.id === id);
 
 // Порциите на неизядените ястия се нагласят според оставащите калории за деня.
@@ -332,22 +364,28 @@ function toast(msg) {
   setTimeout(() => t.remove(), 2200);
 }
 
-function shopToday() {
-  const portions = planPortions(dateKey());
+function shopForDay(key) {
+  const portions = planPortions(key);
   const items = SLOTS.filter(s => !portions[s.key].eaten).flatMap(s => scaledIng(portions[s.key].meal.id, portions[s.key].factor));
-  if (!items.length) return toast("Всички ястия за днес са изядени.");
+  if (!items.length) return toast("Всички ястия за деня са изядени.");
   addToShop(items);
-  toast("Добавено в списъка за пазар 🛒");
+  toast(`Добавени продуктите за ${dayLabel(key, true)} 🛒`);
   if (tab === "shop") render();
 }
 
 // ---------- Меню ----------
+let menuDay = null;
 function renderMenu() {
-  const key = dateKey();
+  if (!weekDays().includes(menuDay)) menuDay = dateKey();
+  const key = menuDay, isToday = key === dateKey();
   const portions = planPortions(key);
   $("#view").innerHTML = `
-    <h2 class="section">Предложение за днес</h2>
-    <p class="muted small" style="margin:-4px 4px 10px">Докосни ястие за рецепта, продукти и снимка. Порциите се нагласят спрямо изядените калории за деня.</p>
+    <div class="row between" style="margin:4px 4px 8px">
+      <h2 class="section" style="margin:0">Меню за ${dayLabel(key, true)}</h2>
+      <button class="chip" id="catalog">📖 Всички рецепти</button>
+    </div>
+    ${dayChips(key, "data-day")}
+    <p class="muted small" style="margin:2px 4px 10px">Докосни ястие за рецепта, продукти и снимка.${isToday ? " Порциите се нагласят спрямо изядените калории за деня." : " Планирай напред и си купи продуктите от предния ден."}</p>
     ${SLOTS.map(s => {
       const x = portions[s.key], m = x.meal, k = round(m.kcal * x.factor);
       const grams = Math.round((RECIPES[m.id]?.g || 0) * x.factor / 10) * 10;
@@ -358,16 +396,16 @@ function renderMenu() {
             <div class="slot">${s.name}${x.eaten ? " · изядено ✓" : ""}</div>
             <div class="name">${esc(m.name)}</div>
             <div class="muted small">${k} kcal · порция ~${grams} г${x.factor !== 1 ? ` <span class="badge">×${x.factor}</span>` : ""}</div>
-            ${x.tight ? `<div class="muted small">⚠️ Лимитът за днес почти е изчерпан. Избери нещо леко.</div>` : ""}
+            ${x.tight && isToday ? `<div class="muted small">⚠️ Лимитът за днес почти е изчерпан. Избери нещо леко.</div>` : ""}
           </div>
         </button>
         ${x.eaten ? "" : `<div class="actions">
-          <button data-eat="${s.key}">✓ Изядох го</button>
+          ${isToday ? `<button data-eat="${s.key}">✓ Изядох го</button>` : ""}
           <button class="secondary" data-swap="${s.key}">↻ Друго</button>
           <button class="ghost" data-never="${s.key}" title="Не ми харесва">🚫</button></div>`}
       </div>`;
     }).join("")}
-    <button class="secondary full" id="shopAll">🛒 Продуктите за днешното меню → в списъка за пазар</button>
+    <button class="secondary full" id="shopAll">🛒 Продуктите за ${dayLabel(key, true)} → в списъка за пазар</button>
     <p class="muted small" style="text-align:center">🚫 = „не ми харесва“: ястието няма да се предлага повече.</p>
     ${DISCLAIMER}`;
   loadPhotos($("#view"));
@@ -381,27 +419,53 @@ function renderMenu() {
     plan[s].factor = x.factor;
     save(); render();
   };
+  $("#catalog").onclick = () => openCatalog();
+  document.querySelectorAll("[data-day]").forEach(b => b.onclick = () => { menuDay = b.dataset.day; render(); });
   document.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
     const s = b.dataset.open, x = portions[s];
-    openMeal(x.meal.id, x.factor, x.eaten ? null : () => eat(s));
+    openMeal(x.meal.id, x.factor, x.eaten || !isToday ? null : () => eat(s));
   });
-  document.querySelectorAll("[data-swap]").forEach(b => b.onclick = () => {
-    const s = b.dataset.swap;
-    plan[s].id = pick(allowedMeals(s, profile()), [plan[s].id]).id;
-    save(); render();
-  });
+  document.querySelectorAll("[data-swap]").forEach(b => b.onclick = () => { nextMeal(key, b.dataset.swap); save(); render(); });
   document.querySelectorAll("[data-never]").forEach(b => b.onclick = () => {
     const s = b.dataset.never, p = profile();
     p.disliked = [...(p.disliked || []), plan[s].id];
-    plan[s].id = pick(allowedMeals(s, p), [plan[s].id]).id;
+    nextMeal(key, s);
     save(); render();
   });
   document.querySelectorAll("[data-eat]").forEach(b => b.onclick = () => eat(b.dataset.eat));
-  $("#shopAll").onclick = shopToday;
+  $("#shopAll").onclick = () => shopForDay(key);
+}
+
+// ---------- Каталог с всички рецепти ----------
+function openCatalog(slot = "lunch", query = "") {
+  const dlg = $("#dialog");
+  dlg.innerHTML = `<div class="sheet-body">
+    <div class="row between"><h2>Всички рецепти</h2><button class="ghost" id="close" aria-label="Затвори">✕</button></div>
+    <div class="seg" id="cseg">${SLOTS.map(s => `<button data-cslot="${s.key}">${s.name}</button>`).join("")}</div>
+    <input id="cq" type="search" placeholder="Търси ястие: пиле, леща, риба…" style="margin-top:10px" autocomplete="off" value="${esc(query)}">
+    <div id="cat" class="cat"></div></div>`;
+  const draw = () => {
+    dlg.querySelectorAll("[data-cslot]").forEach(b => b.classList.toggle("on", !query && b.dataset.cslot === slot));
+    const q = query.trim().toLowerCase();
+    const p = profile();
+    const list = q ? SLOTS.flatMap(s => allowedMeals(s.key, p)).filter(m => m.name.toLowerCase().includes(q)) : allowedMeals(slot, p);
+    $("#cat").innerHTML = list.map(m => `<button class="cat-row" data-cid="${m.id}">${photoBox(m.id, "sm")}
+        <span class="grow"><span class="name">${esc(m.name)}</span><span class="muted small">${slotName(slotOf(m.id))} · ${m.kcal} kcal · ~${RECIPES[m.id]?.g || ""} г</span></span></button>`).join("")
+      || `<p class="muted">Няма такова ястие.</p>`;
+    loadPhotos($("#cat"));
+    $("#cat").querySelectorAll("[data-cid]").forEach(b => b.onclick = () =>
+      openMeal(b.dataset.cid, 1, null, { back: () => openCatalog(slot, query) }));
+  };
+  dlg.querySelectorAll("[data-cslot]").forEach(b => b.onclick = () => { slot = b.dataset.cslot; query = ""; $("#cq").value = ""; draw(); });
+  $("#cq").oninput = e => { query = e.target.value; draw(); };
+  $("#close").onclick = () => dlg.close();
+  draw();
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
 }
 
 // ---------- Страница на ястие ----------
-function openMeal(id, factor = 1, onEat = null) {
+function openMeal(id, factor = 1, onEat = null, opts = {}) {
   const m = mealById(id), r = RECIPES[id] || { ing: [], steps: [], g: 0 };
   const dlg = $("#dialog");
   let servings = 1;
@@ -410,7 +474,7 @@ function openMeal(id, factor = 1, onEat = null) {
     const k = factor * servings;
     dlg.innerHTML = `
       <div class="sheet">
-        <div class="hero">${photoBox(id, "big")}<button class="close" id="close" aria-label="Затвори">✕</button></div>
+        <div class="hero">${photoBox(id, "big")}${opts.back ? `<button class="close back" id="back" aria-label="Назад">←</button>` : ""}<button class="close" id="close" aria-label="Затвори">✕</button></div>
         <div class="sheet-body">
           <h2>${esc(m.name)}</h2>
           <div class="facts">
@@ -426,6 +490,9 @@ function openMeal(id, factor = 1, onEat = null) {
           </div>
           <ul class="ing">${scaledIng(id, k).map(i => `<li><span>${esc(i.name)}</span><b>${fmtQty(i.qty, i.unit)}</b></li>`).join("")}</ul>
           <button class="secondary full" id="toShop">🛒 Добави продуктите в списъка за пазар</button>
+          <h3 style="margin-top:16px">📅 Сложи в менюто за</h3>
+          ${dayChips(null, "data-planday")}
+          <p class="muted small">Ястието ще стане ${slotName(slotOf(id)).toLowerCase()} за избрания ден.</p>
           <h3 style="margin-top:16px">Приготвяне</h3>
           <ol class="steps">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
           ${onEat ? `<button class="full" id="eatIt" style="margin-top:6px">✓ Изядох го</button>` : ""}
@@ -442,6 +509,16 @@ function openMeal(id, factor = 1, onEat = null) {
     $("#plus").onclick = () => { if (servings < 8) { servings++; draw(); } };
     $("#toShop").onclick = () => { addToShop(scaledIng(id, k)); toast("Добавено в списъка за пазар 🛒"); };
     if (onEat) $("#eatIt").onclick = () => { dlg.close(); onEat(); };
+    if (opts.back) $("#back").onclick = opts.back;
+    dlg.querySelectorAll("[data-planday]").forEach(b => b.onclick = () => {
+      const day = b.dataset.planday, s = slotOf(id), pl = getPlan(day);
+      if (pl[s].eaten) return toast(`${slotName(s)} за ${dayLabel(day, true)} вече е изядена.`);
+      pl[s] = { id, eaten: false, seen: [id] };
+      save();
+      dlg.querySelectorAll("[data-planday]").forEach(x => x.classList.toggle("on", x === b));
+      toast(`Добавено: ${slotName(s).toLowerCase()} за ${dayLabel(day, true)} 📅`);
+      if (tab === "menu") { menuDay = day; render(); }
+    });
   };
   draw();
   if (!dlg.open) dlg.showModal();
@@ -459,7 +536,8 @@ function renderShop() {
     <div class="card">
       <h2>Списък за пазар</h2>
       <div class="row"><input id="newItem" placeholder="Добави продукт, напр. хляб" maxlength="60"><button id="addItem">+</button></div>
-      <button class="secondary full" id="fromMenu" style="margin-top:10px">🍽️ Добави продуктите за днешното меню</button>
+      <h3 style="margin:14px 0 6px">🍽️ Добави продуктите от менюто за:</h3>
+      ${dayChips(null, "data-shopday")}
     </div>
     <div class="card">
       ${open.length ? open.map(row).join("") : `<p class="muted">Списъкът е празен. Отвори ястие от „Меню“ и натисни „Добави продуктите в списъка за пазар“.</p>`}
@@ -475,7 +553,7 @@ function renderShop() {
   };
   $("#addItem").onclick = add;
   $("#newItem").onkeydown = e => { if (e.key === "Enter") add(); };
-  $("#fromMenu").onclick = shopToday;
+  document.querySelectorAll("[data-shopday]").forEach(b => b.onclick = () => shopForDay(b.dataset.shopday));
   document.querySelectorAll("[data-tick]").forEach(c => c.onchange = () => {
     const it = list.find(x => x.id === c.dataset.tick);
     it.done = c.checked; save(); render();
