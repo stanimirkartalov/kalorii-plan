@@ -213,7 +213,7 @@ function renderToday() {
     const list = entries.filter(e => (e.slot || "other") === s.key);
     if (!list.length) return "";
     return `<h3 style="margin-top:10px">${slotName(s.key)} <span class="muted small">${round(sum(list).kcal)} kcal</span></h3>` +
-      list.map(e => `<div class="item"><div class="grow">${e.mealId ? `<a href="#" class="meal-link" data-recipe="${e.mealId}" data-f="${e.factor || 1}">${esc(e.name)}</a>` : esc(e.name)}${e.grams ? ` <span class="muted small">${e.grams} г</span>` : ""}</div>
+      list.map(e => `<div class="item"><div class="grow">${e.mealId ? `<a href="#" class="meal-link" data-recipe="${e.mealId}" data-f="${e.factor || 1}">${esc(e.name)}</a>` : esc(e.name)}${e.grams ? ` <button class="grams-btn" data-edit="${e.id}" aria-label="Промени грамовете">${e.grams} г ✎</button>` : ""}</div>
         <span class="kcal">${round(e.kcal)}</span><button class="ghost" data-del="${e.id}" aria-label="Изтрий">✕</button></div>`).join("");
   }).join("");
 
@@ -243,6 +243,17 @@ function renderToday() {
 
   $("#addFood").onclick = () => openAddFood(key);
   document.querySelectorAll("[data-recipe]").forEach(a => a.onclick = e => { e.preventDefault(); openMeal(a.dataset.recipe, +a.dataset.f); });
+  document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+    const e = dayEntries(key).find(x => x.id === b.dataset.edit);
+    askGrams(e.name, e.grams, e.kcal / e.grams, grams => {
+      const k = grams / e.grams;
+      Object.assign(e, { grams, kcal: e.kcal * k, p: e.p * k, c: e.c * k, f: e.f * k });
+      if (e.factor) e.factor *= k;
+      const pl = e.planSlot && pdata().plans[key]?.[e.planSlot];
+      if (pl) pl.factor = e.factor;
+      save(); render();
+    });
+  });
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
     const d = pdata().diary;
     const removed = d[key].find(e => e.id === b.dataset.del);
@@ -395,7 +406,7 @@ function renderMenu() {
           <div class="body">
             <div class="slot">${s.name}${x.eaten ? " · изядено ✓" : ""}</div>
             <div class="name">${esc(m.name)}</div>
-            <div class="muted small">${k} kcal · порция ~${grams} г${x.factor !== 1 ? ` <span class="badge">×${x.factor}</span>` : ""}</div>
+            <div class="muted small">${k} kcal · ${x.eaten ? "изяде" : "порция"} ~${grams} г${x.factor !== 1 && !x.eaten ? ` <span class="badge">×${x.factor}</span>` : ""}</div>
             ${x.tight && isToday ? `<div class="muted small">⚠️ Лимитът за днес почти е изчерпан. Избери нещо леко.</div>` : ""}
           </div>
         </button>
@@ -413,11 +424,12 @@ function renderMenu() {
   const plan = getPlan(key);
   const eat = s => {
     const x = planPortions(key)[s], m = x.meal;
-    addEntry(key, { name: m.name + (x.factor !== 1 ? ` (×${x.factor})` : ""), slot: s, planSlot: s, mealId: m.id, factor: x.factor,
-      kcal: m.kcal * x.factor, p: m.p * x.factor, c: m.c * x.factor, f: m.f * x.factor });
-    plan[s].eaten = true;
-    plan[s].factor = x.factor;
-    save(); render();
+    askEaten(m, x.factor, (grams, f) => {
+      addEntry(key, mealEntry(m, grams, f, { slot: s, planSlot: s }));
+      plan[s].eaten = true;
+      plan[s].factor = f;
+      save(); render();
+    });
   };
   $("#catalog").onclick = () => openCatalog();
   document.querySelectorAll("[data-day]").forEach(b => b.onclick = () => { menuDay = b.dataset.day; render(); });
@@ -508,7 +520,7 @@ function openMeal(id, factor = 1, onEat = null, opts = {}) {
     $("#minus").onclick = () => { if (servings > 1) { servings--; draw(); } };
     $("#plus").onclick = () => { if (servings < 8) { servings++; draw(); } };
     $("#toShop").onclick = () => { addToShop(scaledIng(id, k)); toast("Добавено в списъка за пазар 🛒"); };
-    if (onEat) $("#eatIt").onclick = () => { dlg.close(); onEat(); };
+    if (onEat) $("#eatIt").onclick = () => onEat();
     if (opts.back) $("#back").onclick = opts.back;
     dlg.querySelectorAll("[data-planday]").forEach(b => b.onclick = () => {
       const day = b.dataset.planday, s = slotOf(id), pl = getPlan(day);
@@ -523,6 +535,49 @@ function openMeal(id, factor = 1, onEat = null, opts = {}) {
   draw();
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
+}
+
+// ---------- Колко грама изяде ----------
+const mealBaseGrams = m => RECIPES[m.id]?.g || 300;
+function mealEntry(m, grams, f, extra) {
+  return { name: m.name, grams, mealId: m.id, factor: f, kcal: m.kcal * f, p: m.p * f, c: m.c * f, f: m.f * f, ...extra };
+}
+// Пита за изядените грамове. Предложението е препоръчаната порция.
+function askEaten(m, factor, onSave) {
+  const base = mealBaseGrams(m);
+  askGrams(m.name, Math.round(base * factor / 10) * 10, m.kcal / base, grams => {
+    onSave(grams, grams / base);
+  }, base * factor);
+}
+function askGrams(title, grams, kcalPerGram, onSave, portion = grams) {
+  const dlg = $("#dialog");
+  const chips = [[0.5, "½ порция"], [0.75, "¾ порция"], [1, "Цялата"], [1.25, "1¼ порция"]];
+  dlg.innerHTML = `<div class="sheet-body">
+    <div class="row between"><h2>Колко изяде?</h2><button class="ghost" id="close" aria-label="Затвори">✕</button></div>
+    <p class="muted small" style="margin-top:0">${esc(title)}</p>
+    <label>Грамове на чинията ти</label>
+    <div class="row"><input id="eg" type="number" inputmode="numeric" min="1" max="3000" value="${grams}"><span class="muted">г</span></div>
+    <div class="seg" style="margin-top:8px">${chips.map(([k, n]) => `<button data-part="${k}">${n}</button>`).join("")}</div>
+    <p class="muted small">Препоръчаната порция е ~${Math.round(portion / 10) * 10} г. Ако не мериш, избери приблизително: половин, три четвърти или цялата.</p>
+    <div class="big" id="ekcal" style="text-align:center;margin:8px 0"></div>
+    <button class="full" id="esave">✓ Запиши</button></div>`;
+  const g = $("#eg");
+  const upd = () => {
+    $("#ekcal").innerHTML = `${round((+g.value || 0) * kcalPerGram)} <span class="muted" style="font-size:16px">kcal</span>`;
+    dlg.querySelectorAll("[data-part]").forEach(b => b.classList.toggle("on", Math.abs(+g.value - Math.round(portion * b.dataset.part / 10) * 10) < 1));
+  };
+  dlg.querySelectorAll("[data-part]").forEach(b => b.onclick = () => { g.value = Math.round(portion * b.dataset.part / 10) * 10; upd(); });
+  g.oninput = upd; upd();
+  $("#close").onclick = () => dlg.close();
+  $("#esave").onclick = () => {
+    const v = Math.round(+g.value);
+    if (!(v > 0 && v <= 3000)) return alert("Въведи грамове между 1 и 3000.");
+    dlg.close();
+    onSave(v);
+  };
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
+  g.focus(); g.select();
 }
 
 // ---------- Пазар ----------
@@ -802,8 +857,7 @@ function openAddFood(key) {
     $("#res").querySelectorAll("[data-food]").forEach(b => b.onclick = () => askAmount(FOODS[b.dataset.food]));
     $("#res").querySelectorAll("[data-meal]").forEach(b => b.onclick = () => {
       const m = mealById(b.dataset.meal);
-      addEntry(key, { name: m.name, slot, mealId: m.id, factor: 1, kcal: m.kcal, p: m.p, c: m.c, f: m.f });
-      dlg.close(); render();
+      askEaten(m, 1, (grams, f) => { addEntry(key, mealEntry(m, grams, f, { slot })); render(); });
     });
     clearTimeout(webTimer);
     if (s.length < 3) return;

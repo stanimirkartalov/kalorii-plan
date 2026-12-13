@@ -225,3 +225,4 @@ a.btn.link { display: block; text-align: center; text-decoration: none; backgrou
 .cat-row .small { display: block; }
 .res-head { font-size: 13px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; margin: 14px 2px 4px; }
 .results button span.small { display: block; }
+.grams-btn { background: var(--accent-soft); color: var(--accent); min-height: 0; padding: 2px 8px; border-radius: 999px; font-size: 13px; margin-left: 4px; }
