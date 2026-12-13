@@ -787,27 +787,55 @@ function openAddFood(key) {
   setSlot(slot);
   dlg.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => setSlot(b.dataset.slot));
 
+  let webTimer = null, webSeq = 0, webFound = [];
   const list = q => {
     const s = q.trim().toLowerCase();
     const found = FOODS.filter(f => !s || f.name.toLowerCase().includes(s));
-    $("#res").innerHTML = found.map(f => `<button data-food="${FOODS.indexOf(f)}"><span>${esc(f.name)}</span><span class="muted">${f.kcal} kcal/100 г</span></button>`).join("")
-      || `<p class="muted">Няма такава храна в базата. Въведи я ръчно отдолу.</p>`;
+    // Готовите ястия от приложението също могат да се добавят (калории за 1 порция).
+    const meals = s.length >= 2 ? Object.values(MEALS).flat().filter(m => m.name.toLowerCase().includes(s)).slice(0, 8) : [];
+    $("#res").innerHTML = `
+      ${found.map(f => `<button data-food="${FOODS.indexOf(f)}"><span>${esc(f.name)}</span><span class="muted">${f.kcal} kcal/100 г</span></button>`).join("")}
+      ${meals.length ? `<div class="res-head">Ястия от приложението (1 порция)</div>` + meals.map(m =>
+        `<button data-meal="${m.id}"><span>${esc(m.name)}</span><span class="muted">${m.kcal} kcal</span></button>`).join("") : ""}
+      <div id="web">${s.length >= 3 ? `<div class="res-head">🌐 От интернет</div><p class="muted small">Търся…</p>`
+        : !found.length ? `<p class="muted">Напиши поне 3 букви, за да търся и в интернет.</p>` : ""}</div>`;
     $("#res").querySelectorAll("[data-food]").forEach(b => b.onclick = () => askAmount(FOODS[b.dataset.food]));
+    $("#res").querySelectorAll("[data-meal]").forEach(b => b.onclick = () => {
+      const m = mealById(b.dataset.meal);
+      addEntry(key, { name: m.name, slot, mealId: m.id, factor: 1, kcal: m.kcal, p: m.p, c: m.c, f: m.f });
+      dlg.close(); render();
+    });
+    clearTimeout(webTimer);
+    if (s.length < 3) return;
+    const seq = ++webSeq;
+    webTimer = setTimeout(() => searchFoodOnline(s).then(items => {
+      if (seq !== webSeq || !$("#web")) return;
+      webFound = items;
+      $("#web").innerHTML = `<div class="res-head">🌐 От интернет (Open Food Facts)</div>` + (items.length
+        ? items.map((f, i) => `<button data-web="${i}"><span>${esc(f.name)}${f.brand ? ` <span class="muted small">${esc(f.brand)}</span>` : ""}</span><span class="muted">${round(f.kcal)} kcal/100 г</span></button>`).join("")
+        : `<p class="muted small">Нищо не намерих. Опитай с друга дума или въведи калориите ръчно отдолу.</p>`);
+      $("#web").querySelectorAll("[data-web]").forEach(b => b.onclick = () => askAmount(webFound[b.dataset.web]));
+    }).catch(() => {
+      if (seq !== webSeq || !$("#web")) return;
+      $("#web").innerHTML = `<div class="res-head">🌐 От интернет</div><p class="muted small">Няма връзка с интернет или услугата не отговаря. Опитай пак след малко.</p>`;
+    }), 800);
   };
   const askAmount = f => {
     $("#res").innerHTML = `
-      <h3>${esc(f.name)}</h3>
+      <button class="ghost" id="backList">← Назад към търсенето</button>
+      <h3>${esc(f.name)}${f.brand ? ` <span class="muted small">${esc(f.brand)}</span>` : ""}</h3>
       <label>Количество (г)${f.unitName ? ` · 1 ${f.unitName} ≈ ${f.unit} г` : ""}</label>
       <input id="grams" type="number" inputmode="numeric" min="1" max="3000" value="${f.unit}">
       <p id="calc" class="muted"></p>
       <button class="full" id="ok">Добави</button>`;
     const g = $("#grams"), upd = () => { $("#calc").textContent = `${round(f.kcal * (+g.value || 0) / 100)} kcal`; };
     g.oninput = upd; upd(); g.focus(); g.select();
+    $("#backList").onclick = () => list($("#q").value);
     $("#ok").onclick = () => {
       const grams = +g.value;
       if (!(grams > 0)) return;
       const k = grams / 100;
-      addEntry(key, { name: f.name, grams, slot, kcal: f.kcal * k, p: f.p * k, c: f.c * k, f: f.f * k });
+      addEntry(key, { name: f.name + (f.brand ? ` (${f.brand})` : ""), grams, slot, kcal: f.kcal * k, p: f.p * k, c: f.c * k, f: f.f * k });
       dlg.close(); render();
     };
   };
@@ -821,6 +849,32 @@ function openAddFood(key) {
   };
   list("");
   dlg.showModal();
+}
+
+// ---------- Търсене на храни в интернет (Open Food Facts: безплатно, без ключ) ----------
+const webCache = {};
+function searchFoodOnline(q) {
+  if (webCache[q]) return Promise.resolve(webCache[q]);
+  const url = "https://world.openfoodfacts.org/cgi/search.pl?action=process&json=1&search_simple=1&page_size=24" +
+    "&fields=product_name,product_name_bg,generic_name,brands,nutriments&search_terms=" + encodeURIComponent(q);
+  return fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(j => {
+    const seen = new Set();
+    const out = (j.products || []).map(p => {
+      const n = p.nutriments || {};
+      const kcal = +(n["energy-kcal_100g"] ?? (n.energy_100g ? n.energy_100g / 4.184 : 0));
+      return {
+        name: String(p.product_name_bg || p.product_name || p.generic_name || "").trim().slice(0, 70),
+        brand: String(p.brands || "").split(",")[0].trim().slice(0, 30),
+        kcal, p: +n.proteins_100g || 0, c: +n.carbohydrates_100g || 0, f: +n.fat_100g || 0, unit: 100,
+      };
+    }).filter(x => {
+      const id = (x.name + "|" + x.brand).toLowerCase();
+      if (!x.name || !(x.kcal > 0 && x.kcal < 950) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }).slice(0, 15);
+    return (webCache[q] = out);
+  });
 }
 
 // ---------- Старт ----------

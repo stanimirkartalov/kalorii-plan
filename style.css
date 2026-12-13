@@ -223,3 +223,5 @@ a.btn.link { display: block; text-align: center; text-decoration: none; backgrou
 .cat-row { display: flex; align-items: center; gap: 12px; width: 100%; background: transparent; color: var(--text); text-align: left; border-radius: 0; border-bottom: 1px solid var(--line); padding: 8px 2px; }
 .cat-row .name { display: block; font-weight: 600; line-height: 1.25; }
 .cat-row .small { display: block; }
+.res-head { font-size: 13px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; margin: 14px 2px 4px; }
+.results button span.small { display: block; }
