@@ -744,7 +744,12 @@ function renderProfile() {
     if (!k && !cur.key) return alert("Постави API ключа от OpenAI.");
     if (k && !/^sk-[\w-]{20,}$/.test(k)) return alert("Това не прилича на OpenAI ключ. Той започва със „sk-“.");
     saveAi({ key: k || cur.key, model });
-    toast("Запазено ✓"); render();
+    toast("Запазено ✓ Проверявам ключа…"); render();
+    availableModels(k || cur.key).then(list => {
+      if (!list.length) return alert("Ключът работи, но не виждам модел, който разпознава снимки. Пиши ми.");
+      if (!list.includes(model)) { saveAi({ ...aiSettings(), model: list[0] }); render(); }
+      toast(`Ключът работи ✓ Модел: ${aiSettings().model}`);
+    }).catch(e => alert(e.message));
   };
   if ($("#aiDel")) $("#aiDel").onclick = () => {
     if (confirm("Да изтрия ли ключа от този телефон?")) { localStorage.removeItem(AI_KEY); render(); }
@@ -989,12 +994,49 @@ function aiErrorText(status, err = {}, model) {
   if (status === 401) return "Ключът не е валиден. Провери го в Профил → Снимка на чинията.";
   if (err.code === "insufficient_quota") return "Няма кредит в OpenAI акаунта. Зареди от platform.openai.com → Billing.";
   if (status === 429) return "Твърде много заявки. Опитай пак след минута.";
-  if (err.code === "model_not_found" || status === 404) return `Моделът „${model}“ не е достъпен за твоя ключ. Избери друг в Профил → Снимка на чинията.`;
+  if (err.code === "model_not_found" || status === 404) return `Не намерих достъпен модел за твоя ключ (последно пробван: „${model}“). Отговор от OpenAI: ${err.message || status}`;
   return "Грешка от OpenAI: " + (err.message || status);
+}
+const isModelError = e => e && (e.status === 404 || e.code === "model_not_found");
+
+// Оценка на модел: предпочитаме евтините „mini“ модели от най-новото поколение, които виждат снимки.
+function rankModel(id) {
+  if (/(audio|realtime|search|transcribe|tts|image|codex|instruct|oss|latest|preview|nano|pro|turbo)/.test(id)) return -1;
+  const m = id.match(/^gpt-(\d+(?:\.\d+)?)(o)?(-mini)?$/);
+  if (!m) return -1;
+  const ver = parseFloat(m[1]);
+  if (ver < 4) return -1;
+  return (m[3] ? 100 : 0) + ver * 10;
+}
+// Пита OpenAI кои модели са достъпни за ключа и ги подрежда по предпочитание.
+async function availableModels(key) {
+  const r = await fetch("https://api.openai.com/v1/models", { headers: { Authorization: "Bearer " + key } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(aiErrorText(r.status, j.error, "")); e.status = r.status; throw e; }
+  return (j.data || []).map(x => x.id).filter(id => rankModel(id) >= 0).sort((a, b) => rankModel(b) - rankModel(a));
 }
 
 async function analyzePlate(dataUrl) {
-  const { key, model = AI_MODELS[0] } = aiSettings();
+  const tried = [];
+  let model = aiSettings().model || AI_MODELS[0];
+  for (let attempt = 0; attempt < 4; attempt++) {
+    tried.push(model);
+    try {
+      return await analyzeWith(model, dataUrl);
+    } catch (e) {
+      if (!isModelError(e.api)) throw e;
+      // Моделът не е достъпен: намираме друг от списъка с моделите на ключа и го запомняме.
+      const next = (await availableModels(aiSettings().key).catch(() => [])).find(m => !tried.includes(m));
+      if (!next) throw e;
+      model = next;
+      saveAi({ ...aiSettings(), model });
+    }
+  }
+  throw new Error("Нито един модел не проработи. Пиши ми какво пише в съобщението.");
+}
+
+async function analyzeWith(model, dataUrl) {
+  const { key } = aiSettings();
   let r;
   try {
     r = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -1011,7 +1053,11 @@ async function analyzePlate(dataUrl) {
     });
   } catch (e) { throw new Error("Няма връзка с интернет."); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(aiErrorText(r.status, j.error, model));
+  if (!r.ok) {
+    const e = new Error(aiErrorText(r.status, j.error, model));
+    e.api = { status: r.status, code: j.error?.code };
+    throw e;
+  }
   let data;
   try { data = JSON.parse(j.choices[0].message.content); } catch (e) { throw new Error("Отговорът не можа да се прочете. Опитай пак."); }
   const num = v => Math.max(0, +v || 0);
