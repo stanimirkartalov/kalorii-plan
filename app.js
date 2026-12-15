@@ -706,6 +706,21 @@ function renderProfile() {
         ${x.id === p.id ? "" : `<button class="secondary" data-switch="${x.id}">Избери</button>`}</div>`).join("")}
       <button class="full" id="newProfile" style="margin-top:10px">+ Нов профил</button>
     </div>
+    <div class="card" id="aiCard">
+      <h2>📷 Снимка на чинията (AI)</h2>
+      <p class="muted small">Снимаш храната и AI-ят на OpenAI преценява какво е, колко грама и колко калории. Нужен е твой API ключ от platform.openai.com. Всяка снимка струва малко от кредита ти там.</p>
+      ${aiSettings().key ? `<p class="small">✅ Има записан ключ: <b>…${esc(aiSettings().key.slice(-4))}</b></p>` : ""}
+      <label>API ключ</label>
+      <input id="aiKey" type="password" autocomplete="off" placeholder="${aiSettings().key ? "Въведи нов, за да смениш" : "sk-…"}">
+      <label>Модел</label>
+      <input id="aiModel" list="aiModels" value="${esc(aiSettings().model || AI_MODELS[0])}" autocomplete="off">
+      <datalist id="aiModels">${AI_MODELS.map(m => `<option value="${m}">`).join("")}</datalist>
+      <div class="row" style="margin-top:10px">
+        <button class="grow" id="aiSaveKey">Запази</button>
+        ${aiSettings().key ? `<button class="danger" id="aiDel">Изтрий ключа</button>` : ""}
+      </div>
+      <p class="muted small">🔒 Ключът се пази само на този телефон и не влиза в резервното копие. Снимките се изпращат към OpenAI за анализ. Съвет: в OpenAI → Billing → Usage limits задай месечен лимит, за да не похарчиш повече от планираното.</p>
+    </div>
     <div class="card">
       <h2>Тема</h2>
       <div class="seg theme">${[["light", "☀️ Светла"], ["dark", "🌙 Тъмна"], ["auto", "📱 Като телефона"]].map(([v, n]) =>
@@ -724,6 +739,16 @@ function renderProfile() {
     ${DISCLAIMER}`;
 
   $("#edit").onclick = () => renderProfileForm(p);
+  $("#aiSaveKey").onclick = () => {
+    const cur = aiSettings(), k = $("#aiKey").value.trim(), model = $("#aiModel").value.trim() || AI_MODELS[0];
+    if (!k && !cur.key) return alert("Постави API ключа от OpenAI.");
+    if (k && !/^sk-[\w-]{20,}$/.test(k)) return alert("Това не прилича на OpenAI ключ. Той започва със „sk-“.");
+    saveAi({ key: k || cur.key, model });
+    toast("Запазено ✓"); render();
+  };
+  if ($("#aiDel")) $("#aiDel").onclick = () => {
+    if (confirm("Да изтрия ли ключа от този телефон?")) { localStorage.removeItem(AI_KEY); render(); }
+  };
   document.querySelectorAll("[data-settheme]").forEach(b => b.onclick = () => {
     state.theme = b.dataset.settheme; save(); applyTheme(); render();
   });
@@ -832,6 +857,8 @@ function openAddFood(key) {
   dlg.innerHTML = `<div class="sheet-body">
     <div class="row between"><h2>Добави храна</h2><button class="ghost" id="close">✕</button></div>
     <div class="seg" id="seg">${SLOTS.map(s => `<button data-slot="${s.key}">${s.name}</button>`).join("")}</div>
+    <button class="secondary full" id="photoBtn" style="margin-top:10px">📷 Снимай чинията (AI)</button>
+    <input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
     <input id="q" type="search" placeholder="Търси: банан, пилешко, хляб…" style="margin-top:10px" autocomplete="off">
     <div class="results" id="res"></div>
     <details style="margin-top:10px"><summary class="muted">Въведи ръчно (име и калории)</summary>
@@ -901,8 +928,142 @@ function openAddFood(key) {
     addEntry(key, { name, slot, kcal, p: 0, c: 0, f: 0 });
     dlg.close(); render();
   };
+  $("#photoBtn").onclick = () => {
+    if (!aiSettings().key) {
+      if (confirm("За разпознаване по снимка трябва OpenAI ключ. Да отворя ли настройката в Профил?")) {
+        dlg.close(); tab = "profile"; render();
+        setTimeout(() => $("#aiCard")?.scrollIntoView({ block: "center" }), 50);
+      }
+      return;
+    }
+    $("#photoIn").click();
+  };
+  $("#photoIn").onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    let dataUrl;
+    try { dataUrl = await resizeImage(file); } catch (err) { return alert(err.message); }
+    showPlateResult($("#res"), dataUrl, chosen => {
+      chosen.forEach(v => addEntry(key, { name: "📷 " + v.name, grams: v.grams, slot, kcal: v.kcal, p: v.p, c: v.c, f: v.f }));
+      dlg.close(); render();
+      toast("Записано в дневника ✓");
+    });
+  };
   list("");
   dlg.showModal();
+}
+
+// ---------- Разпознаване на храна по снимка (OpenAI, с ключ на потребителя) ----------
+// Ключът се пази само на това устройство, отделно от данните, и не влиза в резервното копие.
+const AI_KEY = "slimplan.ai";
+const AI_MODELS = ["gpt-5-mini", "gpt-5", "gpt-4.1-mini", "gpt-4o-mini"];
+function aiSettings() { try { return JSON.parse(localStorage.getItem(AI_KEY)) || {}; } catch (e) { return {}; } }
+function saveAi(v) { localStorage.setItem(AI_KEY, JSON.stringify(v)); }
+
+const AI_PROMPT = `Ти си асистент по хранене. На снимката има храна, която човек ще изяде.
+Разпознай всяка отделна храна в чинията, прецени теглото ѝ в грамове и хранителните стойности за това тегло.
+Отчети вероятното олио или сосове. Отговори САМО с JSON в този вид:
+{"items":[{"name":"име на български","grams":число,"kcal":число,"protein":грамове,"carbs":грамове,"fat":грамове}],
+"note":"кратка бележка на български какво е несигурно (например скрито олио или размер на порцията)"}
+Ако на снимката няма храна, върни празен списък items и обясни в note.`;
+
+function resizeImage(file, max = 1024) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Снимката не може да се отвори.")); };
+    img.src = url;
+  });
+}
+
+function aiErrorText(status, err = {}, model) {
+  if (status === 401) return "Ключът не е валиден. Провери го в Профил → Снимка на чинията.";
+  if (err.code === "insufficient_quota") return "Няма кредит в OpenAI акаунта. Зареди от platform.openai.com → Billing.";
+  if (status === 429) return "Твърде много заявки. Опитай пак след минута.";
+  if (err.code === "model_not_found" || status === 404) return `Моделът „${model}“ не е достъпен за твоя ключ. Избери друг в Профил → Снимка на чинията.`;
+  return "Грешка от OpenAI: " + (err.message || status);
+}
+
+async function analyzePlate(dataUrl) {
+  const { key, model = AI_MODELS[0] } = aiSettings();
+  let r;
+  try {
+    r = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({
+        model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: AI_PROMPT },
+          { role: "user", content: [{ type: "text", text: "Колко калории е това?" }, { type: "image_url", image_url: { url: dataUrl } }] },
+        ],
+      }),
+    });
+  } catch (e) { throw new Error("Няма връзка с интернет."); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(aiErrorText(r.status, j.error, model));
+  let data;
+  try { data = JSON.parse(j.choices[0].message.content); } catch (e) { throw new Error("Отговорът не можа да се прочете. Опитай пак."); }
+  const num = v => Math.max(0, +v || 0);
+  const items = (Array.isArray(data.items) ? data.items : []).map(x => ({
+    name: String(x.name || "Храна").slice(0, 60), grams: Math.round(num(x.grams)),
+    kcal: num(x.kcal), p: num(x.protein), c: num(x.carbs), f: num(x.fat),
+  })).filter(x => x.grams > 0 && x.kcal >= 0);
+  return { items, note: String(data.note || "").slice(0, 300) };
+}
+
+// Показва снимката и разпознатите храни. Грамовете могат да се поправят преди записване.
+function showPlateResult(box, dataUrl, onSave) {
+  box.innerHTML = `<img class="plate" src="${dataUrl}" alt="Снимка на чинията"><p class="muted" id="aiStatus">🔎 Разпознавам храната…</p>`;
+  analyzePlate(dataUrl).then(({ items, note }) => {
+    if (!items.length) {
+      $("#aiStatus").textContent = note || "Не открих храна на снимката. Опитай с по-ясна снимка отгоре.";
+      return;
+    }
+    $("#aiStatus").remove();
+    box.insertAdjacentHTML("beforeend", `
+      <div class="ai-list">${items.map((x, i) => `
+        <div class="ai-item">
+          <input type="checkbox" data-ai-on="${i}" checked aria-label="Включи">
+          <input class="ai-name" data-ai-name="${i}" value="${esc(x.name)}" maxlength="60">
+          <input class="ai-g" type="number" inputmode="numeric" min="1" max="3000" data-ai-g="${i}" value="${x.grams}"><span class="muted small">г</span>
+          <b class="ai-k" data-ai-k="${i}"></b>
+        </div>`).join("")}</div>
+      <div class="row between" style="margin-top:8px"><b>Общо</b><span class="big" id="aiTotal" style="font-size:26px"></span></div>
+      ${note ? `<p class="muted small">ℹ️ ${esc(note)}</p>` : ""}
+      <p class="muted small">Оценката по снимка е приблизителна (обикновено ±20–30%). Поправи грамовете, ако знаеш по-точно.</p>
+      <button class="full" id="aiSave">✓ Запиши в дневника</button>`);
+    const cur = i => {
+      const x = items[i], g = +box.querySelector(`[data-ai-g="${i}"]`).value || 0, k = x.grams ? g / x.grams : 0;
+      return { name: box.querySelector(`[data-ai-name="${i}"]`).value.trim() || x.name, grams: g,
+        kcal: x.kcal * k, p: x.p * k, c: x.c * k, f: x.f * k, on: box.querySelector(`[data-ai-on="${i}"]`).checked };
+    };
+    const upd = () => {
+      let t = 0;
+      items.forEach((_, i) => { const v = cur(i); box.querySelector(`[data-ai-k="${i}"]`).textContent = round(v.kcal) + " kcal"; if (v.on) t += v.kcal; });
+      $("#aiTotal").textContent = round(t) + " kcal";
+    };
+    box.querySelectorAll("input").forEach(el => el.addEventListener("input", upd));
+    box.querySelectorAll("[type=checkbox]").forEach(el => el.addEventListener("change", upd));
+    upd();
+    $("#aiSave").onclick = () => {
+      const chosen = items.map((_, i) => cur(i)).filter(v => v.on && v.grams > 0);
+      if (!chosen.length) return alert("Отметни поне една храна.");
+      onSave(chosen);
+    };
+  }).catch(e => {
+    $("#aiStatus").innerHTML = `⚠️ ${esc(e.message)}`;
+  });
 }
 
 // ---------- Търсене на храни в интернет (Open Food Facts: безплатно, без ключ) ----------
