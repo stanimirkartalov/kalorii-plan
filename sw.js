@@ -1,8 +1,8 @@
 // Офлайн работа: файловете на приложението се пазят в кеша.
 // При промяна на файловете вдигни версията, за да се обнови кешът.
-const CACHE = "slimplan-v10";
+const CACHE = "slimplan-v11";
 const FILES = ["./", "index.html", "style.css", "app.js", "data.js", "recipes.js", "meals2.js", "manifest.webmanifest",
-  "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
+  "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-180.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

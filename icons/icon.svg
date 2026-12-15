@@ -1,8 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="0" fill="#2f9e6e"/>
-  <circle cx="256" cy="276" r="150" fill="#fff"/>
-  <circle cx="256" cy="276" r="110" fill="#e2f4ec"/>
-  <path d="M256 70c40 10 66 40 70 80-40-6-66-34-70-80z" fill="#bff0d6"/>
-  <rect x="246" y="96" width="20" height="60" rx="10" fill="#7a4a12"/>
-  <path d="M206 286l36 36 70-80" fill="none" stroke="#2f9e6e" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#36ad78"/><stop offset="1" stop-color="#1f7d55"/>
+    </linearGradient>
+    <linearGradient id="fl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#ff6a3d"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <!-- вилица -->
+  <g fill="#ffffff">
+    <rect x="66" y="150" width="9" height="70" rx="4.5"/>
+    <rect x="83" y="150" width="9" height="70" rx="4.5"/>
+    <rect x="100" y="150" width="9" height="70" rx="4.5"/>
+    <path d="M66 212 h43 v10 c0 16 -9 26 -14 30 v128 a7.5 7.5 0 0 1 -15 0 v-128 c-5 -4 -14 -14 -14 -30 z"/>
+  </g>
+  <!-- нож -->
+  <path fill="#ffffff" d="M418 150 c26 14 34 62 30 112 h-16 v118 a7.5 7.5 0 0 1 -15 0 v-224 c0 -4 0 -6 1 -6 z"/>
+  <!-- чиния -->
+  <circle cx="256" cy="265" r="140" fill="#ffffff"/>
+  <circle cx="256" cy="265" r="104" fill="#e6f6ee"/>
+  <!-- кръг за калориите -->
+  <circle cx="256" cy="265" r="122" fill="none" stroke="#d8efe3" stroke-width="16"/>
+  <circle cx="256" cy="265" r="122" fill="none" stroke="#ff8a3d" stroke-width="16" stroke-linecap="round"
+          stroke-dasharray="537 1000" transform="rotate(-90 256 265)"/>
+  <!-- пламъче (калории) -->
+  <path fill="url(#fl)" d="M258 186 c10 30 44 52 44 98 c0 30 -21 52 -46 52 s-46 -22 -46 -50 c0 -22 10 -36 22 -48 c2 16 8 26 18 30 c-4 -30 2 -58 8 -82 z"/>
+  <path fill="#fff3d6" d="M256 262 c6 14 22 24 22 44 c0 14 -10 24 -22 24 s-22 -10 -22 -23 c0 -12 6 -20 13 -26 c2 8 5 12 9 13 c-2 -12 -1 -22 0 -32 z"/>
 </svg>
