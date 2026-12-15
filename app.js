@@ -1145,7 +1145,7 @@ $("#profileBtn").onclick = () => { tab = "profile"; render(); };
 document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 }
 applyTheme();
 render();
